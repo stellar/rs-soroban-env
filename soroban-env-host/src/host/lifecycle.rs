@@ -526,14 +526,17 @@ impl Host {
             .register_test_contract(wasm_hash.clone(), contract_fns);
 
         let code_key = self.contract_code_ledger_key(&wasm_hash)?;
-        // Check the code entry existence directly in the storage map instead
-        // of going through the snapshot in the recording mode (as synthetic
-        // Wasms may not appear in the snapshot).
-        if self
-            .try_borrow_storage_mut()?
+        // Check the code entry existence directly in the storage map or test
+        // ledger instead of going through the external snapshot in the
+        //  recording mode (as synthetic Wasms may not appear in the snapshot).
+        let mut code_exists = self
+            .try_borrow_storage()?
             .get_from_map(&code_key, self)?
-            .is_none()
-        {
+            .is_some();
+        if let Some(test_ledger) = self.try_borrow_test_ledger()?.as_ref() {
+            code_exists |= matches!(test_ledger.get_local(&code_key), Some(Some(_)));
+        }
+        if !code_exists {
             self.store_test_contract_code_entry(wasm_hash.clone(), wasm)?;
         }
         Ok(wasm_hash)

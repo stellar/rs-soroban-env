@@ -20,5 +20,5 @@
   "  18 ret symbol_copy_to_slice -> Ok(())": "cpu:1866555",
   "  19 pop VM:d84b3f17:sym#13 -> Ok(Void)": "",
   "  20 ret create_contract -> Ok(Address(obj#17))": "cpu:1867057, mem:805283, mem_peak:805283, objs:-/9@ee3a314d, vm:-/-, stk:-, auth:-/-",
-  "  21 end": "cpu:1876167, mem:806155, mem_peak:806155, prngs:-/9b4a753, objs:-/9@ee3a314d, vm:-/-, evt:-, store:-/2@72207582, foot:2@5da50bec, stk:-, auth:-/-"
+  "  21 end": "cpu:1875204, mem:806155, mem_peak:806155, prngs:-/9b4a753, objs:-/9@ee3a314d, vm:-/-, evt:-, store:-/2@72207582, foot:2@5da50bec, stk:-, auth:-/-"
 }

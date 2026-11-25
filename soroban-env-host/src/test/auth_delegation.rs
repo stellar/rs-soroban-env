@@ -426,9 +426,8 @@ impl DelegatedAuthTest {
         // each test run to get more coverage.
         let mut seed = [0u8; 32];
         thread_rng().fill(&mut seed);
-        let host = Host::test_host_with_recording_footprint();
+        let host = Host::test_host_for_testutils();
         host.set_base_prng_seed(seed).unwrap();
-        host.enable_invocation_metering();
         host.enable_debug().unwrap();
 
         host.with_mut_ledger_info(|li| {

@@ -1034,37 +1034,58 @@ impl Host {
 }
 
 #[cfg(any(test, feature = "testutils"))]
-use crate::host::ledger_entry::LazyLedgerEntry;
-#[cfg(any(test, feature = "testutils"))]
-use crate::storage::{AccessType, EntryWithLiveUntil};
+use crate::storage::EntryWithLiveUntil;
+#[cfg(test)]
+use crate::{host::ledger_entry::LazyLedgerEntry, storage::AccessType};
 
 #[cfg(any(test, feature = "testutils"))]
 impl Host {
-    /// Writes an arbitrary ledger entry to storage.
+    /// Adds an arbitrary ledger entry to the test ledger (when present), or
+    /// contract storage.
     pub fn add_ledger_entry(
         &self,
         key: &Rc<LedgerKey>,
         val: &Rc<LedgerEntry>,
         live_until_ledger: Option<u32>,
     ) -> Result<(), HostError> {
+        if let Some(snapshot) = self.try_borrow_test_ledger_mut()?.as_mut() {
+            return snapshot.put(key, Some((Rc::clone(val), live_until_ledger)));
+        }
         self.with_mut_storage(|storage| storage.put(key, val, live_until_ledger, self, None))
     }
 
-    /// Reads an arbitrary ledger entry from the storage.
+    /// Removes an arbitrary ledger entry from the test ledger (when present), or
+    /// contract storage.
+    pub fn remove_ledger_entry(&self, key: &Rc<LedgerKey>) -> Result<(), HostError> {
+        if let Some(snapshot) = self.try_borrow_test_ledger_mut()?.as_mut() {
+            return snapshot.put(key, None);
+        }
+        self.with_mut_storage(|storage| storage.del(key, self, None))
+    }
+
+    /// Reads an arbitrary ledger entry from the test ledger (when present), or
+    /// contract storage.
     ///
     /// Returns `None` if the entry does not exist.
     pub fn get_ledger_entry(
         &self,
         key: &Rc<LedgerKey>,
     ) -> Result<Option<EntryWithLiveUntil>, HostError> {
+        if let Some(snapshot) = self.try_borrow_test_ledger()?.as_ref() {
+            return snapshot.get(key);
+        }
         self.with_mut_storage(|storage| storage.try_get_full(key, self, None))
     }
 
-    /// Returns all the ledger entries stored in the storage as key-value pairs.
+    /// Returns all the ledger entries stored in the test ledger (when present),
+    /// or contract storage as key-value pairs.
     #[allow(clippy::type_complexity)]
     pub fn get_stored_entries(
         &self,
     ) -> Result<Vec<(Rc<LedgerKey>, Option<EntryWithLiveUntil>)>, HostError> {
+        if let Some(snapshot) = self.try_borrow_test_ledger()?.as_ref() {
+            return Ok(snapshot.local_changes());
+        }
         let budget = self.budget_ref();
         self.with_mut_storage(|storage| {
             storage
@@ -1084,7 +1105,8 @@ impl Host {
 
     // Performs the necessary setup to access the provided ledger key/entry in
     // enforcing storage mode.
-    pub fn setup_storage_entry(
+    #[cfg(test)]
+    pub(crate) fn setup_storage_entry(
         &self,
         key: Rc<LedgerKey>,
         val: Option<(Rc<LedgerEntry>, Option<u32>)>,

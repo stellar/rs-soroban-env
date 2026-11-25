@@ -5,7 +5,7 @@ use crate::{
     e2e_invoke::{encode_contract_events, entry_size_for_rent},
     fees::{FeeConfiguration, DATA_SIZE_1KB_INCREMENT, INSTRUCTIONS_INCREMENT, TTL_ENTRY_SIZE},
     ledger_info::get_key_durability,
-    storage::{is_persistent_key, AccessType, Storage},
+    storage::{is_persistent_key, AccessType, EntryWithLiveUntil, SnapshotSource, Storage},
     xdr::{
         ContractDataDurability, ContractId, HostFunction, LedgerEntryData, LedgerKey, ScAddress,
         ScErrorCode, ScErrorType, ScSymbol,
@@ -13,7 +13,13 @@ use crate::{
     AddressObject, Symbol, SymbolStr, TryFromVal,
 };
 
-use super::{metered_xdr::metered_write_xdr, Host, HostError};
+use super::{error::TryBorrowOrErr, metered_xdr::metered_write_xdr, Host, HostError};
+use crate::budget::Budget;
+use std::{
+    cell::{Ref, RefCell, RefMut},
+    collections::BTreeMap,
+    rc::Rc,
+};
 
 /// Represents the resources measured during an invocation.
 ///
@@ -462,7 +468,10 @@ impl InvocationResources {
                     }
 
                     // Get the entry to check its size
-                    if let Ok(maybe_entry) = storage.get_from_map(key, host) {
+                    if let Ok(maybe_entry) = host
+                        .try_borrow_required_test_ledger()
+                        .and_then(|snapshot| snapshot.get(key))
+                    {
                         if let Some((entry, _)) = maybe_entry {
                             let mut entry_buf = Vec::<u8>::new();
                             if metered_write_xdr(host.budget_ref(), entry.as_ref(), &mut entry_buf)
@@ -582,11 +591,95 @@ impl DetailedInvocationResources {
 pub(crate) struct InvocationMeter {
     enabled: bool,
     stack_depth: u32,
-    storage_snapshot: Storage,
     detailed_invocation_resources: Option<DetailedInvocationResources>,
     /// When set, the meter will check that invocation resources don't exceed
     /// these limits.
     resource_limit: Option<InvocationResourceLimits>,
+}
+
+/// Representation of ledger for use in recording mode testing.
+///
+/// This consists of the external recording mode snapshot and an overlay of
+/// the local changes made during the test run.
+pub(crate) struct TestLedger {
+    snapshot: Rc<dyn SnapshotSource>,
+    local_changes: BTreeMap<Rc<LedgerKey>, Option<EntryWithLiveUntil>>,
+}
+
+impl TestLedger {
+    fn new(snapshot: Rc<dyn SnapshotSource>) -> Self {
+        Self {
+            snapshot,
+            local_changes: Default::default(),
+        }
+    }
+
+    /// Reads an entry from the test ledger.
+    pub(crate) fn get(&self, key: &Rc<LedgerKey>) -> Result<Option<EntryWithLiveUntil>, HostError> {
+        match self.local_changes.get(key) {
+            Some(entry) => Ok(entry.clone()),
+            None => self.snapshot.get(key),
+        }
+    }
+
+    /// Returns the state of the locally changed value (if any).
+    ///
+    /// The outer `Option` represents whether there is a local change for the
+    /// key, and the inner one represents whether the entry exists or has been
+    /// deleted.
+    pub(crate) fn get_local(&self, key: &Rc<LedgerKey>) -> Option<Option<EntryWithLiveUntil>> {
+        self.local_changes.get(key).cloned()
+    }
+
+    /// Writes (or deletes, when `val` is `None`) an entry to the test ledger.
+    pub(crate) fn put(
+        &mut self,
+        key: &Rc<LedgerKey>,
+        val: Option<EntryWithLiveUntil>,
+    ) -> Result<(), HostError> {
+        Storage::check_supported_ledger_key_type(key)?;
+        if let Some((entry, _)) = &val {
+            Storage::check_supported_ledger_entry_type(entry)?;
+        }
+        self.local_changes.insert(Rc::clone(key), val);
+        Ok(())
+    }
+
+    /// Returns the state of all the locally changed entries.
+    pub(crate) fn local_changes(&self) -> Vec<(Rc<LedgerKey>, Option<EntryWithLiveUntil>)> {
+        self.local_changes
+            .iter()
+            .map(|(k, v)| (Rc::clone(k), v.clone()))
+            .collect()
+    }
+
+    /// Flushes all the entries from storage into the test ledger.
+    ///
+    /// This leaves the storage map empty, but does not modify the accumulated
+    /// footprint.
+    fn flush_storage_map(&mut self, storage: &mut Storage) -> Result<(), HostError> {
+        for (key, value) in storage.map.map.iter() {
+            let value = match value {
+                Some((entry, live_until)) => Some((entry.decoded_unmetered()?, *live_until)),
+                None => None,
+            };
+            self.local_changes.insert(Rc::clone(key), value);
+        }
+        storage.map = Default::default();
+        Ok(())
+    }
+}
+
+/// `SnapshotSource` wrapper for the `TestLedger` owned by the host.
+struct TestLedgerSnapshotSource(Rc<RefCell<Option<TestLedger>>>);
+
+impl SnapshotSource for TestLedgerSnapshotSource {
+    fn get(&self, key: &Rc<LedgerKey>) -> Result<Option<EntryWithLiveUntil>, HostError> {
+        match &*self.0.try_borrow_or_err()? {
+            Some(snapshot) => snapshot.get(key),
+            None => Err((ScErrorType::Storage, ScErrorCode::InternalError).into()),
+        }
+    }
 }
 
 /// Identifies the type of invocation being metered.
@@ -732,14 +825,16 @@ impl InvocationMeter {
             // Reset all the state relevant to the invocation resource metering.
             host.budget_ref().reset()?;
             host.try_borrow_events_mut()?.clear();
-            // Note, that the storage itself shouldn't be reset, as it's treated
-            // as the ledger state before invocation.
+            // The storage map must always be empty with invocation metering, as
+            // it's flushed on frame pop.
+            host.ensure_storage_map_is_empty()?;
+            // We don't reset the footprint on frame pop though in order to let
+            // callers observe it if necessary, thus we reset it here.
             host.try_borrow_storage_mut()?.reset_footprint();
-            self.storage_snapshot = host.try_borrow_storage()?.clone();
             self.stack_depth = 1;
             self.detailed_invocation_resources = Some(DetailedInvocationResources {
                 invocation,
-                resources: host.snapshot_current_resources(&self.storage_snapshot),
+                resources: host.snapshot_current_resources(),
                 sub_call_resources: vec![],
             });
             return Ok(Some(InvocationMeterScope::new(host)));
@@ -786,7 +881,7 @@ impl InvocationMeter {
             .sub_call_resources
             .push(DetailedInvocationResources {
                 invocation: invocation.clone(),
-                resources: host.snapshot_current_resources(&self.storage_snapshot),
+                resources: host.snapshot_current_resources(),
                 sub_call_resources: vec![],
             });
 
@@ -822,7 +917,7 @@ impl InvocationMeter {
                 })?;
         }
         current_invocation_resources.resources = host
-            .snapshot_current_resources(&self.storage_snapshot)
+            .snapshot_current_resources()
             .subtract(&current_invocation_resources.resources);
 
         self.stack_depth -= 1;
@@ -841,6 +936,9 @@ impl InvocationMeter {
                     host.ensure_module_cache_contains_host_storage_contracts()
                 });
             }
+            // Flush the storage map to the test ledger.
+            host.try_borrow_required_test_ledger_mut()?
+                .flush_storage_map(&mut *host.try_borrow_storage_mut()?)?;
 
             // Verify that the measured resources don't exceed the limits, if any.
             if let Some(limits) = &self.resource_limit {
@@ -865,6 +963,56 @@ impl InvocationMeter {
 }
 
 impl Host {
+    /// Creates a new host instance for testing contracts.
+    ///
+    /// This host will put the best effort in imitating the real environment:
+    /// every contract invocation will be metered in isolation, but the storage
+    /// changes done by it will be 'persisted' inside the host.
+    ///
+    /// The host will also have the invocation metering functionality
+    /// enabled to allow users to measure the invocation resources via
+    /// [`Host::get_last_invocation_resources`] and
+    /// [`Host::get_detailed_last_invocation_resources`].
+    pub fn new_for_testutils(snapshot_source: Rc<dyn SnapshotSource>) -> Result<Self, HostError> {
+        let host = Host::with_storage_and_budget(Storage::default(), Budget::default());
+        *host.try_borrow_test_ledger_mut()? = Some(TestLedger::new(snapshot_source));
+        *host.try_borrow_storage_mut()? = Storage::with_recording_footprint(Rc::new(
+            TestLedgerSnapshotSource(Rc::clone(&host.0.test_ledger)),
+        ));
+        host.enable_debug()?;
+        host.0.invocation_meter.try_borrow_mut_or_err()?.enabled = true;
+        Ok(host)
+    }
+
+    /// Sets resource limits for every invocation or disables the limits check
+    /// by passing `None`.
+    ///
+    /// The limits specified should generally correspond to the Stellar
+    /// mainnet transaction limits, but any custom limits are supported as well.
+    pub fn set_invocation_resource_limits(
+        &self,
+        limits: Option<InvocationResourceLimits>,
+    ) -> Result<(), HostError> {
+        if let Ok(mut meter) = self.0.invocation_meter.try_borrow_mut() {
+            if !meter.enabled {
+                panic!("can't set invocation resource limits when invocation metering is disabled");
+            }
+            if let Some(limits) = &limits {
+                self.budget_ref().reset_limits(
+                    limits.instructions.max(0) as u64,
+                    limits.mem_bytes.max(0) as u64,
+                )?;
+            } else {
+                // Limits are disabled, so we should disable the budget limit
+                // checks as well (or else the invocations will still fail due
+                // to exceeding the budget limit).
+                self.budget_ref().reset_unlimited()?;
+            }
+            meter.resource_limit = limits;
+        }
+        Ok(())
+    }
+
     /// Tries to start a metered invocation, when invocation metering is enabled.
     ///
     /// The returned object has to stay alive while the invocation is active.
@@ -894,50 +1042,40 @@ impl Host {
         }
     }
 
-    /// Enables invocation metering (it's disabled by default).
-    pub fn enable_invocation_metering(&self) {
-        // This only works when debug mode is enabled. SDK enables debug mode
-        // by default, so this should be no-op for most of the current users.
-        self.enable_debug().unwrap();
-        if let Ok(mut meter) = self.0.invocation_meter.try_borrow_mut() {
-            meter.enabled = true;
-        }
+    fn try_borrow_required_test_ledger(&self) -> Result<Ref<'_, TestLedger>, HostError> {
+        Ref::filter_map(self.try_borrow_test_ledger()?, |snapshot| snapshot.as_ref())
+            .map_err(|_| self.missing_test_ledger_error())
     }
 
-    /// Sets resource limits for every invocation or disables the limits check
-    /// by passing `None`.
-    ///
-    /// The limits specified should generally correspond to the Stellar
-    /// mainnet transaction limits, but any custom limits are supported as well.
-    #[cfg(any(test, feature = "testutils"))]
-    pub fn set_invocation_resource_limits(
-        &self,
-        limits: Option<InvocationResourceLimits>,
-    ) -> Result<(), HostError> {
-        if let Ok(mut meter) = self.0.invocation_meter.try_borrow_mut() {
-            if !meter.enabled {
-                panic!("can't set invocation resource limits when invocation metering is disabled");
-            }
-            if let Some(limits) = &limits {
-                self.budget_ref().reset_limits(
-                    limits.instructions.max(0) as u64,
-                    limits.mem_bytes.max(0) as u64,
-                )?;
-            } else {
-                // Limits are disabled, so we should disable the budget limit
-                // checks as well (or else the invocations will still fail due
-                // to exceeding the budget limit).
-                self.budget_ref().reset_unlimited()?;
-            }
-            meter.resource_limit = limits;
+    fn try_borrow_required_test_ledger_mut(&self) -> Result<RefMut<'_, TestLedger>, HostError> {
+        RefMut::filter_map(self.try_borrow_test_ledger_mut()?, |snapshot| {
+            snapshot.as_mut()
+        })
+        .map_err(|_| self.missing_test_ledger_error())
+    }
+
+    fn missing_test_ledger_error(&self) -> HostError {
+        self.err(
+            ScErrorType::Context,
+            ScErrorCode::InternalError,
+            "missing test ledger snapshot",
+            &[],
+        )
+    }
+
+    fn ensure_storage_map_is_empty(&self) -> Result<(), HostError> {
+        if !self.try_borrow_storage()?.map.map.is_empty() {
+            return Err(self.err(
+                ScErrorType::Storage,
+                ScErrorCode::InternalError,
+                "storage map is not empty at the start of the top-level invocation",
+                &[],
+            ));
         }
         Ok(())
     }
 
-    fn snapshot_current_resources(
-        &self,
-        init_storage_snapshot: &Storage,
-    ) -> SubInvocationResources {
+    fn snapshot_current_resources(&self) -> SubInvocationResources {
         let mut invocation_resources = SubInvocationResources::default();
         let budget = self.budget_ref();
         invocation_resources.instructions =
@@ -947,10 +1085,7 @@ impl Host {
         // Resource measurement is best-effort, though we don't expect this to
         // ever fail.
         self.with_debug_mode(|| {
-            let _res = self.try_snapshot_storage_and_event_resources(
-                init_storage_snapshot,
-                &mut invocation_resources,
-            );
+            let _res = self.try_snapshot_storage_and_event_resources(&mut invocation_resources);
             #[cfg(test)]
             _res.unwrap();
             Ok(())
@@ -961,15 +1096,15 @@ impl Host {
 
     fn try_snapshot_storage_and_event_resources(
         &self,
-        init_storage_snapshot: &Storage,
         invocation_resources: &mut SubInvocationResources,
     ) -> Result<(), HostError> {
         let mut curr_storage = self.try_borrow_storage_mut()?;
         let curr_footprint = curr_storage.footprint.clone();
+        let test_ledger = self.try_borrow_required_test_ledger()?;
 
         let curr_ledger_seq: u32 = self.get_ledger_sequence()?.into();
         for (key, curr_access_type) in curr_footprint.0.iter(self.budget_ref())? {
-            let maybe_init_entry = init_storage_snapshot.get_from_map(key, self)?;
+            let maybe_init_entry = test_ledger.get(key)?;
             let mut init_entry_size_for_rent = 0;
             let mut init_live_until_ledger = curr_ledger_seq;
             let mut is_disk_read = match key.as_ref() {
@@ -1086,8 +1221,7 @@ mod test {
     // resources is important (comments clarify which ones).
     #[test]
     fn test_invocation_resource_metering() {
-        let host = Host::test_host_with_recording_footprint();
-        host.enable_invocation_metering();
+        let host = Host::test_host_for_testutils();
         host.enable_debug().unwrap();
         host.with_mut_ledger_info(|li| {
             li.sequence_number = 100;
@@ -1156,8 +1290,8 @@ mod test {
             .unwrap();
         expect![[r#"
             InvocationResources {
-                instructions: 311545,
-                mem_bytes: 1139098,
+                instructions: 317318,
+                mem_bytes: 1139950,
                 disk_read_entries: 0,
                 memory_read_entries: 3,
                 write_entries: 0,
@@ -1183,8 +1317,8 @@ mod test {
                     ),
                 ),
                 resources: SubInvocationResources {
-                    instructions: 311545,
-                    mem_bytes: 1139098,
+                    instructions: 317318,
+                    mem_bytes: 1139950,
                     disk_read_entries: 0,
                     memory_read_entries: 3,
                     write_entries: 0,
@@ -1217,8 +1351,8 @@ mod test {
             .unwrap();
         expect![[r#"
             InvocationResources {
-                instructions: 315596,
-                mem_bytes: 1139641,
+                instructions: 322070,
+                mem_bytes: 1140645,
                 disk_read_entries: 0,
                 memory_read_entries: 3,
                 write_entries: 1,
@@ -1243,8 +1377,8 @@ mod test {
             .unwrap();
         expect![[r#"
             InvocationResources {
-                instructions: 310844,
-                mem_bytes: 1138946,
+                instructions: 317318,
+                mem_bytes: 1139950,
                 disk_read_entries: 0,
                 memory_read_entries: 3,
                 write_entries: 0,
@@ -1269,8 +1403,8 @@ mod test {
             .unwrap();
         expect![[r#"
             InvocationResources {
-                instructions: 317507,
-                mem_bytes: 1139997,
+                instructions: 322070,
+                mem_bytes: 1140645,
                 disk_read_entries: 0,
                 memory_read_entries: 3,
                 write_entries: 1,
@@ -1295,8 +1429,8 @@ mod test {
             .unwrap();
         expect![[r#"
             InvocationResources {
-                instructions: 311357,
-                mem_bytes: 1139014,
+                instructions: 317318,
+                mem_bytes: 1139950,
                 disk_read_entries: 0,
                 memory_read_entries: 3,
                 write_entries: 0,
@@ -1321,8 +1455,8 @@ mod test {
             .unwrap();
         expect![[r#"
             InvocationResources {
-                instructions: 312582,
-                mem_bytes: 1139366,
+                instructions: 318586,
+                mem_bytes: 1140234,
                 disk_read_entries: 0,
                 memory_read_entries: 3,
                 write_entries: 0,
@@ -1347,8 +1481,8 @@ mod test {
             .unwrap();
         expect![[r#"
             InvocationResources {
-                instructions: 312984,
-                mem_bytes: 1139366,
+                instructions: 318298,
+                mem_bytes: 1140234,
                 disk_read_entries: 0,
                 memory_read_entries: 3,
                 write_entries: 0,
@@ -1373,8 +1507,8 @@ mod test {
         assert!(res.is_err());
         expect![[r#"
             InvocationResources {
-                instructions: 312421,
-                mem_bytes: 1139434,
+                instructions: 317596,
+                mem_bytes: 1140014,
                 disk_read_entries: 0,
                 memory_read_entries: 3,
                 write_entries: 0,
@@ -1406,8 +1540,8 @@ mod test {
             .unwrap();
         expect![[r#"
             InvocationResources {
-                instructions: 315442,
-                mem_bytes: 1139901,
+                instructions: 320702,
+                mem_bytes: 1140293,
                 disk_read_entries: 2,
                 memory_read_entries: 1,
                 write_entries: 2,
@@ -1438,8 +1572,8 @@ mod test {
             .unwrap();
         expect![[r#"
             InvocationResources {
-                instructions: 317979,
-                mem_bytes: 1140348,
+                instructions: 322903,
+                mem_bytes: 1140604,
                 disk_read_entries: 3,
                 memory_read_entries: 0,
                 write_entries: 3,
@@ -1820,9 +1954,57 @@ mod test {
     }
 
     #[test]
+    fn test_metering_does_not_depend_on_previously_accessed_entries() {
+        let host = Host::test_host_for_testutils();
+        host.with_mut_ledger_info(|li| {
+            li.sequence_number = 100;
+            li.max_entry_ttl = 10000;
+            li.min_persistent_entry_ttl = 1000;
+            li.min_temp_entry_ttl = 16;
+        })
+        .unwrap();
+
+        let contract_id = host.register_test_contract_wasm(CONTRACT_STORAGE);
+        let put = |key: &str| {
+            host.call(
+                contract_id,
+                Symbol::try_from_val(&host, &"put_persistent").unwrap(),
+                test_vec![&host, Symbol::try_from_small_str(key).unwrap(), 1234_u64].into(),
+            )
+            .unwrap();
+            host.get_last_invocation_resources().unwrap()
+        };
+        let get = |key: &str| -> u64 {
+            host.call(
+                contract_id,
+                Symbol::try_from_val(&host, &"get_persistent").unwrap(),
+                test_vec![&host, Symbol::try_from_small_str(key).unwrap()].into(),
+            )
+            .unwrap()
+            .try_into_val(&host)
+            .unwrap()
+        };
+
+        let first_resources = put("fresh_1");
+        for i in 0..50 {
+            put(format!("key_{i}").as_str());
+        }
+        let last_resources = put("fresh_2");
+        assert_eq!(first_resources, last_resources);
+
+        // The entries written by the previous invocations are still visible.
+        assert_eq!(get("fresh_1"), 1234);
+        assert_eq!(get("key_10"), 1234);
+        assert_eq!(get("fresh_2"), 1234);
+        // ...including via the direct storage access.
+        let stored_entries = host.get_stored_entries().unwrap();
+        // 50 + 2 data entries, contract instance and code.
+        assert_eq!(stored_entries.len(), 54);
+    }
+
+    #[test]
     fn test_disabling_resource_limits_makes_budget_unlimited() {
-        let host = Host::test_host_with_recording_footprint();
-        host.enable_invocation_metering();
+        let host = Host::test_host_for_testutils();
         host.with_mut_ledger_info(|li| {
             li.sequence_number = 100;
             li.max_entry_ttl = 10000;
@@ -1845,8 +2027,7 @@ mod test {
 
     #[test]
     fn test_resource_limits_exceeded() {
-        let host = Host::test_host_with_recording_footprint();
-        host.enable_invocation_metering();
+        let host = Host::test_host_for_testutils();
         host.with_mut_ledger_info(|li| {
             li.sequence_number = 100;
             li.max_entry_ttl = 10000;

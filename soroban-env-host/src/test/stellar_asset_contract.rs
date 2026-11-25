@@ -19,7 +19,7 @@ use crate::{
     testutils::generate_bytes_array,
     xdr::{
         self, AccountFlags, AccountId, AlphaNum12, AlphaNum4, Asset, AssetCode12, AssetCode4,
-        ContractEventType, ContractExecutable, ContractId, Hash, InvokeContractArgs,
+        ContractEventType, ContractExecutable, ContractId, Hash, InvokeContractArgs, LedgerEntry,
         LedgerEntryData, LedgerKey, Liabilities, PublicKey, ScAddress, ScContractInstance,
         ScErrorCode, ScErrorType, ScSymbol, ScVal, SorobanAuthorizedFunction,
         SorobanAuthorizedInvocation, TrustLineAsset, TrustLineEntry, TrustLineEntryExt,
@@ -52,7 +52,14 @@ struct StellarAssetContractTest {
 
 impl StellarAssetContractTest {
     fn setup(testname: &'static str) -> Self {
-        let host = Host::test_host_with_recording_footprint();
+        Self::setup_with_host(testname, Host::test_host_with_recording_footprint())
+    }
+
+    fn setup_with_invocation_metering(testname: &'static str) -> Self {
+        Self::setup_with_host(testname, Host::test_host_for_testutils())
+    }
+
+    fn setup_with_host(testname: &'static str, host: Host) -> Self {
         let obs = ObservedHost::new(testname, host.clone());
         let protocol_version = host.get_ledger_protocol_version().unwrap();
         host.set_ledger_info(LedgerInfo {
@@ -140,18 +147,23 @@ impl StellarAssetContractTest {
         )
     }
 
+    fn get_ledger_entry(&self, key: &Rc<LedgerKey>) -> Rc<LedgerEntry> {
+        self.host.get_ledger_entry(key).unwrap().unwrap().0
+    }
+
     fn get_native_balance(&self, account_id: &AccountId) -> i64 {
-        let account = self.host.load_account(account_id.clone()).unwrap();
-        account.balance
+        let key = self.host.to_account_key(account_id.clone()).unwrap();
+        match &self.get_ledger_entry(&key).data {
+            LedgerEntryData::Account(account) => account.balance,
+            _ => unreachable!(),
+        }
     }
 
     fn get_trustline_balance(&self, key: &Rc<LedgerKey>) -> i64 {
-        self.host
-            .with_mut_storage(|s| match &s.get(key, &self.host, None).unwrap().data {
-                LedgerEntryData::Trustline(trustline) => Ok(trustline.balance),
-                _ => unreachable!(),
-            })
-            .unwrap()
+        match &self.get_ledger_entry(key).data {
+            LedgerEntryData::Trustline(trustline) => trustline.balance,
+            _ => unreachable!(),
+        }
     }
     #[allow(clippy::too_many_arguments)]
     fn create_account(
@@ -181,22 +193,13 @@ impl StellarAssetContractTest {
     }
 
     fn update_account_flags(&self, key: &Rc<LedgerKey>, new_flags: u32) {
+        let mut entry = (*self.get_ledger_entry(key)).clone();
+        match &mut entry.data {
+            LedgerEntryData::Account(account) => account.flags = new_flags,
+            _ => unreachable!(),
+        }
         self.host
-            .with_mut_storage(|s| {
-                let entry = s.get(key, &self.host, None).unwrap();
-                match entry.data.clone() {
-                    LedgerEntryData::Account(mut account) => {
-                        account.flags = new_flags;
-                        let update = Host::modify_ledger_entry_data(
-                            &self.host,
-                            &entry,
-                            LedgerEntryData::Account(account),
-                        )?;
-                        s.put(key, &update, None, &self.host, None)
-                    }
-                    _ => unreachable!(),
-                }
-            })
+            .add_ledger_entry(key, &Rc::new(entry), None)
             .unwrap();
     }
     #[allow(clippy::too_many_arguments)]
@@ -259,22 +262,13 @@ impl StellarAssetContractTest {
     }
 
     fn update_trustline_flags(&self, key: &Rc<LedgerKey>, new_flags: u32) {
+        let mut entry = (*self.get_ledger_entry(key)).clone();
+        match &mut entry.data {
+            LedgerEntryData::Trustline(trustline) => trustline.flags = new_flags,
+            _ => unreachable!(),
+        }
         self.host
-            .with_mut_storage(|s| {
-                let entry = s.get(key, &self.host, None).unwrap();
-                match entry.data.clone() {
-                    LedgerEntryData::Trustline(mut trustline) => {
-                        trustline.flags = new_flags;
-                        let update = Host::modify_ledger_entry_data(
-                            &self.host,
-                            &entry,
-                            LedgerEntryData::Trustline(trustline),
-                        )?;
-                        s.put(key, &update, None, &self.host, None)
-                    }
-                    _ => unreachable!(),
-                }
-            })
+            .add_ledger_entry(key, &Rc::new(entry), None)
             .unwrap();
     }
 
@@ -362,12 +356,10 @@ impl StellarAssetContractTest {
             )
             .unwrap();
 
-        self.host
-            .with_mut_storage(|s| match &s.get(&tl_key, &self.host, None).unwrap().data {
-                LedgerEntryData::Trustline(tl) => Ok(tl.clone()),
-                _ => panic!("Expected trustline entry"),
-            })
-            .unwrap()
+        match &self.get_ledger_entry(&tl_key).data {
+            LedgerEntryData::Trustline(tl) => tl.clone(),
+            _ => panic!("Expected trustline entry"),
+        }
     }
 }
 
@@ -657,10 +649,10 @@ fn test_direct_transfer() {
 
 #[test]
 fn test_transfer_with_issuer() {
-    let test: StellarAssetContractTest = StellarAssetContractTest::setup(function_name!());
+    let test: StellarAssetContractTest =
+        StellarAssetContractTest::setup_with_invocation_metering(function_name!());
     // Enable invocation metering to get the events to reset automatically on
     // every contract call.
-    test.host.enable_invocation_metering();
     let issuer = TestSigner::account(&test.issuer_key);
     let contract = test.default_stellar_asset_contract();
 
@@ -758,10 +750,9 @@ fn test_transfer_with_issuer() {
 
 #[test]
 fn test_cap_67_transfer_with_muxed_accounts() {
-    let test = StellarAssetContractTest::setup(function_name!());
+    let test = StellarAssetContractTest::setup_with_invocation_metering(function_name!());
     // Enable invocation metering to get the events to reset automatically on
     // every contract call.
-    test.host.enable_invocation_metering();
     let admin = TestSigner::account(&test.issuer_key);
     let contract = test.default_stellar_asset_contract();
 
@@ -899,10 +890,9 @@ fn test_cap_67_transfer_with_muxed_accounts() {
 fn test_cap_84_transfer_with_muxed_contracts() {
     use crate::builtin_contracts::testutils::muxed_contract_address;
 
-    let test = StellarAssetContractTest::setup(function_name!());
+    let test = StellarAssetContractTest::setup_with_invocation_metering(function_name!());
     // Enable invocation metering to get the events to reset automatically on
     // every contract call.
-    test.host.enable_invocation_metering();
     let contract = test.default_stellar_asset_contract();
 
     let user = TestSigner::account(&test.user_key);
@@ -987,8 +977,7 @@ fn test_cap_84_issuer_transfer_to_muxed_contract_emits_mint() {
     // is unchanged, however: an issuer-source `transfer` to a muxed contract
     // destination still emits a `mint` event carrying `to_muxed_id`, following
     // CAP-67's issuer semantics.
-    let test = StellarAssetContractTest::setup(function_name!());
-    test.host.enable_invocation_metering();
+    let test = StellarAssetContractTest::setup_with_invocation_metering(function_name!());
     // The issuer is the default SAC administrator.
     let issuer = TestSigner::account(&test.issuer_key);
     let contract = test.default_stellar_asset_contract();
@@ -3718,9 +3707,8 @@ fn test_classic_transfers_not_possible_for_unauthorized_asset() {
 
 #[test]
 fn test_custom_account_auth() {
-    let test = StellarAssetContractTest::setup(function_name!());
+    let test = StellarAssetContractTest::setup_with_invocation_metering(function_name!());
     test.host.enable_debug().unwrap();
-    test.host.enable_invocation_metering();
     let admin_kp = generate_signing_key(&test.host);
     let account_contract_addr_obj = test
         .host
@@ -3814,8 +3802,8 @@ fn test_custom_account_auth() {
                 ),
             ),
             resources: SubInvocationResources {
-                instructions: 1144595,
-                mem_bytes: 1213682,
+                instructions: 1179016,
+                mem_bytes: 1216483,
                 disk_read_entries: 1,
                 memory_read_entries: 5,
                 write_entries: 2,
@@ -3840,8 +3828,8 @@ fn test_custom_account_auth() {
                         ),
                     ),
                     resources: SubInvocationResources {
-                        instructions: 1040934,
-                        mem_bytes: 1201189,
+                        instructions: 1053722,
+                        mem_bytes: 1202798,
                         disk_read_entries: 0,
                         memory_read_entries: 3,
                         write_entries: 0,
@@ -3872,17 +3860,15 @@ fn test_custom_account_auth() {
 
     // Remove the contract instance completely to represent the scenario
     // when admin account doesn't exist.
-    test.host
-        .with_mut_storage(|storage| {
-            let contract_id = test
-                .host
-                .contract_id_from_address(account_contract_addr_obj)?;
-            let key = test.host.contract_instance_ledger_key(&contract_id)?;
-            // Note, that this represents 'correct footprint, missing value' scenario.
-            // Incorrect footprint scenario is not covered (it's not auth specific).
-            storage.del(&key, &test.host, None)
-        })
+    let contract_id = test
+        .host
+        .contract_id_from_address(account_contract_addr_obj)
         .unwrap();
+    let key = test
+        .host
+        .contract_instance_ledger_key(&contract_id)
+        .unwrap();
+    test.host.remove_ledger_entry(&key).unwrap();
 
     // Operations may no longer be authorized.
     assert!(contract

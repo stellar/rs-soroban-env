@@ -131,8 +131,7 @@ impl SignNode {
 // This test uses `AuthContract::tree_fn` to build various authorization trees.
 impl AuthTest {
     fn setup_with_contract(signer_cnt: usize, contract_cnt: usize, contract_wasm: &[u8]) -> Self {
-        let host = Host::test_host_with_recording_footprint();
-        host.enable_invocation_metering();
+        let host = Host::test_host_for_testutils();
         host.enable_debug().unwrap();
 
         host.with_mut_ledger_info(|li| {
@@ -338,15 +337,9 @@ impl AuthTest {
             )
             .unwrap();
         self.host
-            .with_mut_storage(|storage| {
-                if !storage.has(&nonce_key, &self.host, None)? {
-                    return Ok(None);
-                }
-                let (_, live_until_ledger) =
-                    storage.get_with_live_until_ledger(&nonce_key, &self.host, None)?;
-                Ok(live_until_ledger)
-            })
+            .get_ledger_entry(&nonce_key)
             .unwrap()
+            .and_then(|(_, live_until_ledger)| live_until_ledger)
     }
 
     // Runs `tree_fn` corresponding to the provided setup in recordind mode and
@@ -584,15 +577,9 @@ fn test_single_authorized_call() {
     );
 
     // Account doesn't exist.
-    test.host
-        .with_mut_storage(|storage| {
-            let account_id = signing_key_to_account_id(&test.keys[0]);
-            let key = test.host.to_account_key(account_id)?;
-            // Note, that this represents 'correct footprint, missing value' scenario.
-            // Incorrect footprint scenario is not covered (it's not auth specific).
-            storage.del(&key, &test.host, None)
-        })
-        .unwrap();
+    let account_id = signing_key_to_account_id(&test.keys[0]);
+    let key = test.host.to_account_key(account_id).unwrap();
+    test.host.remove_ledger_entry(&key).unwrap();
 
     test.tree_test_enforcing(
         &setup,
@@ -1014,8 +1001,8 @@ fn test_two_authorized_trees() {
                 ),
             ),
             resources: SubInvocationResources {
-                instructions: 4202155,
-                mem_bytes: 4059459,
+                instructions: 4232855,
+                mem_bytes: 4062603,
                 disk_read_entries: 1,
                 memory_read_entries: 8,
                 write_entries: 2,
@@ -1040,8 +1027,8 @@ fn test_two_authorized_trees() {
                         ),
                     ),
                     resources: SubInvocationResources {
-                        instructions: 1909347,
-                        mem_bytes: 2537133,
+                        instructions: 1930357,
+                        mem_bytes: 2539541,
                         disk_read_entries: 1,
                         memory_read_entries: 4,
                         write_entries: 1,
@@ -1066,8 +1053,8 @@ fn test_two_authorized_trees() {
                                 ),
                             ),
                             resources: SubInvocationResources {
-                                instructions: 357060,
-                                mem_bytes: 1212369,
+                                instructions: 362538,
+                                mem_bytes: 1213137,
                                 disk_read_entries: 0,
                                 memory_read_entries: 1,
                                 write_entries: 0,
@@ -1093,8 +1080,8 @@ fn test_two_authorized_trees() {
                                 ),
                             ),
                             resources: SubInvocationResources {
-                                instructions: 356729,
-                                mem_bytes: 98858,
+                                instructions: 362447,
+                                mem_bytes: 99762,
                                 disk_read_entries: 0,
                                 memory_read_entries: 1,
                                 write_entries: 0,
@@ -1122,8 +1109,8 @@ fn test_two_authorized_trees() {
                         ),
                     ),
                     resources: SubInvocationResources {
-                        instructions: 1910479,
-                        mem_bytes: 309636,
+                        instructions: 1914916,
+                        mem_bytes: 309996,
                         disk_read_entries: 0,
                         memory_read_entries: 2,
                         write_entries: 1,
@@ -1148,8 +1135,8 @@ fn test_two_authorized_trees() {
                                 ),
                             ),
                             resources: SubInvocationResources {
-                                instructions: 358249,
-                                mem_bytes: 210901,
+                                instructions: 364240,
+                                mem_bytes: 211397,
                                 disk_read_entries: 0,
                                 memory_read_entries: 1,
                                 write_entries: 0,
@@ -1175,8 +1162,8 @@ fn test_two_authorized_trees() {
                                 ),
                             ),
                             resources: SubInvocationResources {
-                                instructions: 356651,
-                                mem_bytes: 98735,
+                                instructions: 356467,
+                                mem_bytes: 98599,
                                 disk_read_entries: 0,
                                 memory_read_entries: 0,
                                 write_entries: 0,
@@ -2496,8 +2483,8 @@ fn test_require_auth_within_check_auth() {
                 ),
             ),
             resources: SubInvocationResources {
-                instructions: 1756601,
-                mem_bytes: 3628837,
+                instructions: 1794896,
+                mem_bytes: 3634775,
                 disk_read_entries: 1,
                 memory_read_entries: 10,
                 write_entries: 3,
@@ -2522,8 +2509,8 @@ fn test_require_auth_within_check_auth() {
                         ),
                     ),
                     resources: SubInvocationResources {
-                        instructions: 1378238,
-                        mem_bytes: 2411381,
+                        instructions: 1411264,
+                        mem_bytes: 2416875,
                         disk_read_entries: 1,
                         memory_read_entries: 7,
                         write_entries: 2,
@@ -2548,8 +2535,8 @@ fn test_require_auth_within_check_auth() {
                                 ),
                             ),
                             resources: SubInvocationResources {
-                                instructions: 1066533,
-                                mem_bytes: 1206994,
+                                instructions: 1086148,
+                                mem_bytes: 1210471,
                                 disk_read_entries: 1,
                                 memory_read_entries: 3,
                                 write_entries: 1,

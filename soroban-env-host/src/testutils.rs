@@ -207,6 +207,13 @@ impl Host {
         host.set_test_prng();
         host
     }
+    pub fn test_host_for_testutils() -> Self {
+        let snapshot_source = Rc::<MockSnapshotSource>::new(MockSnapshotSource::new());
+        let host = Host::new_for_testutils(snapshot_source).unwrap();
+        host.set_test_ledger_info_with_current_test_protocol();
+        host.set_test_prng();
+        host
+    }
 
     pub fn test_budget(self, cpu: u64, mem: u64) -> Self {
         self.with_budget(|budget| {

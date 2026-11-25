@@ -69,6 +69,21 @@ impl LazyLedgerEntry {
         self.decoded.borrow().is_some()
     }
 
+    /// Returns the decoded entry without charging the budget and without
+    /// memoizing the decoded value (so that any subsequent metered decode is
+    /// still charged). Only used by the test machinery.
+    #[cfg(any(test, feature = "testutils"))]
+    pub(crate) fn decoded_unmetered(&self) -> Result<Rc<LedgerEntry>, HostError> {
+        use crate::xdr::ReadXdr;
+        if let Some(entry) = self.decoded.borrow().as_ref() {
+            return Ok(Rc::clone(entry));
+        }
+        let buf = self.encoded.as_ref().ok_or_else(Self::internal_err)?;
+        let entry = LedgerEntry::from_xdr(buf.as_ref(), crate::DEFAULT_XDR_RW_LIMITS)
+            .map_err(|_| Self::internal_err())?;
+        Ok(Rc::new(entry))
+    }
+
     /// Returns the decoded entry, decoding (and charging `ValDeser`) on the
     /// first call and memoizing the result.
     pub(crate) fn decoded(&self, budget: &Budget) -> Result<Rc<LedgerEntry>, HostError> {

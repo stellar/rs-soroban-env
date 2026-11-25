@@ -177,6 +177,17 @@ struct HostImpl {
 
     #[cfg(any(test, feature = "testutils"))]
     pub(crate) invocation_meter: RefCell<InvocationMeter>,
+
+    // Represents the state of the ledger in the recording mode tests:
+    // stores the state of the entries that have been modified by the contract
+    // invocations overlaid on top of the underlying externally-provided
+    // recording mode snapshot.
+    // This makes host resemble the real network behavior in tests more closely:
+    // storage is only used to track the changes that a contract invocation
+    // makes, and then the storage is flushed to `test_ledger` on invocation
+    // success.
+    #[cfg(any(test, feature = "testutils"))]
+    pub(crate) test_ledger: Rc<RefCell<Option<invocation_metering::TestLedger>>>,
 }
 
 // Host is a newtype on Rc<HostImpl> so we can impl Env for it below.
@@ -348,6 +359,14 @@ impl_checked_borrow_helpers!(
     try_borrow_invocation_meter_mut
 );
 
+#[cfg(any(test, feature = "testutils"))]
+impl_checked_borrow_helpers!(
+    test_ledger,
+    Option<invocation_metering::TestLedger>,
+    try_borrow_test_ledger,
+    try_borrow_test_ledger_mut
+);
+
 impl Debug for HostImpl {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "HostImpl(...)")
@@ -400,6 +419,8 @@ impl Host {
             suppress_diagnostic_events: RefCell::new(false),
             #[cfg(any(test, feature = "testutils"))]
             invocation_meter: Default::default(),
+            #[cfg(any(test, feature = "testutils"))]
+            test_ledger: Default::default(),
         }))
     }
 

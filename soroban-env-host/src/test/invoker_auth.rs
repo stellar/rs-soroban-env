@@ -197,8 +197,7 @@ struct InvokerAuthTest {
 
 impl InvokerAuthTest {
     fn setup(contract_cnt: usize) -> Self {
-        let host = Host::test_host_with_recording_footprint();
-        host.enable_invocation_metering();
+        let host = Host::test_host_for_testutils();
         host.enable_debug().unwrap();
 
         host.with_mut_ledger_info(|li| {

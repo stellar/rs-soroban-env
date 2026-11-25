@@ -23,34 +23,24 @@ use crate::testutils::{generate_account_id, generate_bytes_array};
 
 fn get_contract_wasm_ref(host: &Host, contract_id: ContractId) -> Hash {
     let storage_key = host.contract_instance_ledger_key(&contract_id).unwrap();
-    host.with_mut_storage(|s: &mut Storage| {
-        assert!(s.has(&storage_key, &host, None).unwrap());
-
-        match &s.get(&storage_key, host, None).unwrap().data {
-            LedgerEntryData::ContractData(e) => match &e.val {
-                ScVal::ContractInstance(i) => match &i.executable {
-                    ContractExecutable::Wasm(h) => Ok(h.clone()),
-                    _ => panic!("expected Wasm executable"),
-                },
-                _ => panic!("expected ContractInstance"),
+    match &host.get_ledger_entry(&storage_key).unwrap().unwrap().0.data {
+        LedgerEntryData::ContractData(e) => match &e.val {
+            ScVal::ContractInstance(i) => match &i.executable {
+                ContractExecutable::Wasm(h) => h.clone(),
+                _ => panic!("expected Wasm executable"),
             },
-            _ => panic!("expected contract data"),
-        }
-    })
-    .unwrap()
+            _ => panic!("expected ContractInstance"),
+        },
+        _ => panic!("expected contract data"),
+    }
 }
 
 fn get_contract_wasm(host: &Host, wasm_hash: Hash) -> Vec<u8> {
     let storage_key = host.contract_code_ledger_key(&wasm_hash).unwrap();
-    host.with_mut_storage(|s: &mut Storage| {
-        assert!(s.has(&storage_key, &host, None).unwrap());
-
-        match &s.get(&storage_key, host, None).unwrap().data {
-            LedgerEntryData::ContractCode(code_entry) => Ok(code_entry.code.to_vec()),
-            _ => panic!("expected contract WASM code"),
-        }
-    })
-    .unwrap()
+    match &host.get_ledger_entry(&storage_key).unwrap().unwrap().0.data {
+        LedgerEntryData::ContractCode(code_entry) => code_entry.code.to_vec(),
+        _ => panic!("expected contract WASM code"),
+    }
 }
 
 fn get_bytes_from_sc_val(val: &ScVal) -> Vec<u8> {
@@ -185,19 +175,21 @@ fn create_contract_with_constructor(
 
     let wasm_hash = Hash(Sha256::digest(wasm).try_into().unwrap());
 
-    // Prepare RW footprint.
-    host.setup_storage_entry(
-        host.contract_instance_ledger_key(&contract_id).unwrap(),
-        None,
-        AccessType::ReadWrite,
-    )
-    .unwrap();
-    host.setup_storage_entry(
-        host.contract_code_ledger_key(&wasm_hash).unwrap(),
-        None,
-        AccessType::ReadWrite,
-    )
-    .unwrap();
+    // Prepare RW footprint (only necessary in enforcing mode).
+    if !host.in_storage_recording_mode().unwrap() {
+        host.setup_storage_entry(
+            host.contract_instance_ledger_key(&contract_id).unwrap(),
+            None,
+            AccessType::ReadWrite,
+        )
+        .unwrap();
+        host.setup_storage_entry(
+            host.contract_code_ledger_key(&wasm_hash).unwrap(),
+            None,
+            AccessType::ReadWrite,
+        )
+        .unwrap();
+    }
 
     // Upload Wasm
     let uploaded_wasm_hash: Val = host
@@ -1472,7 +1464,9 @@ mod cap_58_constructor {
         deploy_function: &str,
         deploy_function_args: Vec<ScVal>,
     ) -> Result<ScAddress, HostError> {
-        let wasm_hash = host.upload_contract_wasm(wasm.to_vec()).unwrap();
+        let wasm_hash = host
+            .upload_wasm(host.bytes_new_from_slice(wasm).unwrap())
+            .unwrap();
         let wasm_hash_val: ScVal = host.from_host_val(wasm_hash.into()).unwrap();
         let mut args = deploy_function_args;
         args.insert(0, wasm_hash_val);
@@ -1782,8 +1776,7 @@ mod cap_58_constructor {
 
             #[test]
             fn test_constructor_with_arguments_and_auth() {
-                let host = test_host();
-                host.enable_invocation_metering();
+                let host = Host::test_host_for_testutils();
                 let auth_contract = host.register_test_contract_wasm(AUTH_TEST_CONTRACT);
                 let auth_contract_val: ScVal = auth_contract.as_val().try_into_val(&host).unwrap();
                 let auth_contract_addr = host.scaddress_from_address(auth_contract).unwrap();
@@ -1835,8 +1828,8 @@ mod cap_58_constructor {
                     DetailedInvocationResources {
                         invocation: CreateContractEntryPoint,
                         resources: SubInvocationResources {
-                            instructions: 885161,
-                            mem_bytes: 3477276,
+                            instructions: 891047,
+                            mem_bytes: 3478092,
                             disk_read_entries: 0,
                             memory_read_entries: 6,
                             write_entries: 3,
@@ -1861,8 +1854,8 @@ mod cap_58_constructor {
                                     ),
                                 ),
                                 resources: SubInvocationResources {
-                                    instructions: 620149,
-                                    mem_bytes: 2342219,
+                                    instructions: 626016,
+                                    mem_bytes: 2343207,
                                     disk_read_entries: 0,
                                     memory_read_entries: 4,
                                     write_entries: 2,
@@ -1887,8 +1880,8 @@ mod cap_58_constructor {
                                             ),
                                         ),
                                         resources: SubInvocationResources {
-                                            instructions: 343521,
-                                            mem_bytes: 1211474,
+                                            instructions: 349770,
+                                            mem_bytes: 1212598,
                                             disk_read_entries: 0,
                                             memory_read_entries: 2,
                                             write_entries: 0,
@@ -1928,8 +1921,7 @@ mod cap_58_constructor {
 
             #[test]
             fn test_constructor_with_arguments_and_auth_with_deployer() {
-                let host = test_host();
-                host.enable_invocation_metering();
+                let host = Host::test_host_for_testutils();
                 let auth_contract = host.register_test_contract_wasm(AUTH_TEST_CONTRACT);
                 let auth_contract_val: ScVal = auth_contract.as_val().try_into_val(&host).unwrap();
                 let auth_contract_addr = host.scaddress_from_address(auth_contract).unwrap();
@@ -1993,8 +1985,8 @@ mod cap_58_constructor {
                             ),
                         ),
                         resources: SubInvocationResources {
-                            instructions: 2395050,
-                            mem_bytes: 4785508,
+                            instructions: 1542487,
+                            mem_bytes: 4690546,
                             disk_read_entries: 0,
                             memory_read_entries: 8,
                             write_entries: 3,
@@ -2019,8 +2011,8 @@ mod cap_58_constructor {
                                     ),
                                 ),
                                 resources: SubInvocationResources {
-                                    instructions: 910752,
-                                    mem_bytes: 2390878,
+                                    instructions: 628920,
+                                    mem_bytes: 2343899,
                                     disk_read_entries: 0,
                                     memory_read_entries: 4,
                                     write_entries: 2,
@@ -2045,8 +2037,8 @@ mod cap_58_constructor {
                                             ),
                                         ),
                                         resources: SubInvocationResources {
-                                            instructions: 344955,
-                                            mem_bytes: 1211734,
+                                            instructions: 351406,
+                                            mem_bytes: 1213130,
                                             disk_read_entries: 0,
                                             memory_read_entries: 2,
                                             write_entries: 0,
@@ -2074,7 +2066,7 @@ mod cap_58_constructor {
                                     ),
                                 ),
                                 resources: SubInvocationResources {
-                                    instructions: 545254,
+                                    instructions: 256975,
                                     mem_bytes: 0,
                                     disk_read_entries: 0,
                                     memory_read_entries: 0,
