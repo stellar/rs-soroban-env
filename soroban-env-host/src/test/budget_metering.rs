@@ -370,12 +370,12 @@ fn host_vec_push_and_scval_conversion_do_not_overallocate_memory() -> Result<(),
     let mut vec = host.vec_new()?;
     for i in 0..n as u32 {
         vec = host.vec_push_back(vec, U32Val::from(i).to_val())?;
+        host.visit_obj(vec, |hv: &HostVec| {
+            assert_eq!(hv.len(), i as usize + 1);
+            assert_eq!(hv.vec.capacity(), hv.len());
+            Ok(())
+        })?;
     }
-    host.visit_obj(vec, |hv: &HostVec| {
-        assert_eq!(hv.len(), n);
-        assert_eq!(hv.vec.capacity(), n);
-        Ok(())
-    })?;
 
     let ScVal::Vec(Some(scvec)) = host.from_host_val(vec.to_val())? else {
         panic!("expected a vector");
