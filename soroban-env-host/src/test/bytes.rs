@@ -1,6 +1,8 @@
 use crate::Symbol;
 use crate::{
     budget::AsBudget,
+    host::declared_size::DeclaredSizeForMetering,
+    host_object::HostObject,
     testutils::wasm,
     xdr::{
         AccountId, ClaimableBalanceId, ContractCostType, ContractId, Hash, MuxedEd25519Account,
@@ -545,5 +547,145 @@ fn instantiate_oversized_bytes_from_linear_memory() -> Result<(), HostError> {
         (ScErrorType::Budget, ScErrorCode::ExceededLimit)
     ));
 
+    Ok(())
+}
+
+// Runs `f` and returns its result with the total (MemAlloc, MemCpy) input
+// bytes charged meanwhile.
+fn mem_inputs_charged<T>(host: &Host, f: impl FnOnce() -> T) -> Result<(T, u64, u64), HostError> {
+    let inputs = |ty| -> Result<u64, HostError> {
+        Ok(host.as_budget().get_tracker(ty)?.inputs.unwrap_or(0))
+    };
+    let (alloc, cpy) = (
+        inputs(ContractCostType::MemAlloc)?,
+        inputs(ContractCostType::MemCpy)?,
+    );
+    let res = f();
+    Ok((
+        res,
+        inputs(ContractCostType::MemAlloc)? - alloc,
+        inputs(ContractCostType::MemCpy)? - cpy,
+    ))
+}
+
+#[test]
+fn bytes_copy_from_slice_resizes_and_overwrites() -> Result<(), HostError> {
+    let host = Host::default();
+    let obj = host.bytes_new_from_slice(&[1, 2, 3, 4])?;
+    // Every copy allocates a new host object, plus the bytes it holds.
+    let object_alloc = <HostObject as DeclaredSizeForMetering>::DECLARED_SIZE;
+    let bytes_to_vec = |obj: BytesObject| -> Result<Vec<u8>, HostError> {
+        let len: u32 = host.bytes_len(obj)?.into();
+        let mut buf = vec![0; len as usize];
+        host.bytes_copy_to_slice(obj, 0_u32.into(), buf.as_mut())?;
+        Ok(buf)
+    };
+    let copy_from_slice = |pos: u32, slice: &[u8]| -> Result<(Vec<u8>, u64), HostError> {
+        let (res, alloc, _) =
+            mem_inputs_charged(&host, || host.bytes_copy_from_slice(obj, pos.into(), slice))?;
+        Ok((bytes_to_vec(res?)?, alloc))
+    };
+
+    // Overwrite inside the object: no growth.
+    assert_eq!(
+        copy_from_slice(1, &[9, 9])?,
+        (vec![1, 9, 9, 4], object_alloc + 4)
+    );
+    // Write across the end: the object grows by two bytes.
+    assert_eq!(
+        copy_from_slice(3, &[7, 8, 9])?,
+        (vec![1, 2, 3, 7, 8, 9], object_alloc + 6)
+    );
+    // Write past the end: the gap is zero-filled.
+    assert_eq!(
+        copy_from_slice(6, &[5])?,
+        (vec![1, 2, 3, 4, 0, 0, 5], object_alloc + 7)
+    );
+    // A position and length that overflow u32 are rejected.
+    assert!(HostError::result_matches_err(
+        host.bytes_copy_from_slice(obj, u32::MAX.into(), &[1]),
+        (ScErrorType::Value, ScErrorCode::ArithDomain)
+    ));
+    Ok(())
+}
+
+fn deserialize_scval(host: &Host, v: &ScVal) -> Result<Val, HostError> {
+    let bytes: Vec<u8> = v.to_xdr(DEFAULT_XDR_RW_LIMITS).unwrap();
+    let bo = host
+        .add_host_object(ScBytes(bytes.try_into().unwrap()))
+        .unwrap();
+    host.deserialize_from_bytes(bo)
+}
+
+#[test]
+fn deserialize_rejects_unrepresentable_values_at_any_depth() {
+    let host = Host::default();
+    let unrepresentable = (ScErrorType::Value, ScErrorCode::UnexpectedType);
+
+    let bad = ScVal::LedgerKeyContractInstance;
+    assert!(HostError::result_matches_err(
+        deserialize_scval(&host, &bad),
+        unrepresentable
+    ));
+
+    let in_vec = ScVal::Vec(Some(ScVec(
+        vec![ScVal::U32(1), bad.clone()].try_into().unwrap(),
+    )));
+    assert!(HostError::result_matches_err(
+        deserialize_scval(&host, &in_vec),
+        unrepresentable
+    ));
+
+    let in_map_val = ScVal::Map(Some(ScMap(
+        vec![ScMapEntry {
+            key: ScVal::U32(1),
+            val: bad.clone(),
+        }]
+        .try_into()
+        .unwrap(),
+    )));
+    assert!(HostError::result_matches_err(
+        deserialize_scval(&host, &in_map_val),
+        unrepresentable
+    ));
+
+    let in_map_key = ScVal::Map(Some(ScMap(
+        vec![ScMapEntry {
+            key: bad,
+            val: ScVal::U32(1),
+        }]
+        .try_into()
+        .unwrap(),
+    )));
+    assert!(HostError::result_matches_err(
+        deserialize_scval(&host, &in_map_key),
+        unrepresentable
+    ));
+
+    let nested = ScVal::Vec(Some(ScVec(vec![in_vec].try_into().unwrap())));
+    assert!(HostError::result_matches_err(
+        deserialize_scval(&host, &nested),
+        unrepresentable
+    ));
+}
+
+#[test]
+fn deserialize_charges_for_the_walk_that_finds_an_unrepresentable_value() -> Result<(), HostError> {
+    let host = Host::default();
+    let n = 1000;
+    let mut elems = vec![ScVal::Void; n];
+    elems[n - 1] = ScVal::LedgerKeyContractInstance;
+    let v = ScVal::Vec(Some(ScVec(elems.try_into().unwrap())));
+
+    let (res, alloc, cpy) = mem_inputs_charged(&host, || deserialize_scval(&host, &v))?;
+    assert!(HostError::result_matches_err(
+        res,
+        (ScErrorType::Value, ScErrorCode::UnexpectedType)
+    ));
+    // Beyond the decode, the failed conversion is charged for the vector of
+    // values it started to build.
+    let vals_bytes = (n * std::mem::size_of::<Val>()) as u64;
+    assert_ge!(alloc, vals_bytes);
+    assert_ge!(cpy, vals_bytes);
     Ok(())
 }

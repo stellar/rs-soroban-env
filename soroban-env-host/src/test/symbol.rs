@@ -1,5 +1,5 @@
 use crate::xdr::{self, ScErrorCode, ScErrorType, ScSymbol, ScVal};
-use crate::{Host, HostError};
+use crate::{budget::AsBudget, EnvBase, Host, HostError};
 use soroban_env_common::{Symbol, SymbolSmall, SymbolStr, TryFromVal, TryIntoVal, Val};
 
 #[test]
@@ -209,4 +209,23 @@ fn invalid_symbol_conversions() {
                 .unwrap(),
         );
     }
+}
+
+fn assert_oversized_symbol_slice_is_rejected_without_charge(len: usize) -> Result<(), HostError> {
+    let host = Host::default();
+    let bytes = vec![b'a'; len];
+    assert!(HostError::result_matches_err(
+        host.symbol_new_from_slice(&bytes),
+        (ScErrorType::Value, ScErrorCode::InvalidInput)
+    ));
+    assert_eq!(host.as_budget().get_cpu_insns_consumed()?, 0);
+    assert_eq!(host.as_budget().get_mem_bytes_consumed()?, 0);
+    Ok(())
+}
+
+#[test]
+fn oversized_symbol_slice_is_rejected_without_charge() -> Result<(), HostError> {
+    // One byte over the limit, and a megabyte over it.
+    assert_oversized_symbol_slice_is_rejected_without_charge(33)?;
+    assert_oversized_symbol_slice_is_rejected_without_charge(1 << 20)
 }
