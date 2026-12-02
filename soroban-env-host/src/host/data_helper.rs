@@ -235,6 +235,13 @@ impl Host {
     ) -> Result<Hash, HostError> {
         let key = self.executable_ref_ledger_key(&external_ref)?;
         let entry = self.try_borrow_storage_mut()?.get(&key, self, None)?;
+        self.wasm_hash_from_executable_ref_entry(&entry)
+    }
+
+    pub(crate) fn wasm_hash_from_executable_ref_entry(
+        &self,
+        entry: &LedgerEntry,
+    ) -> Result<Hash, HostError> {
         match &entry.data {
             LedgerEntryData::ContractData(e) => match &e.val {
                 ScVal::Bytes(bytes) => self.fixed_length_bytes_from_slice::<Hash, 32>(

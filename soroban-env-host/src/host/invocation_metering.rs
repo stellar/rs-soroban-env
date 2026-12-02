@@ -2003,6 +2003,41 @@ mod test {
     }
 
     #[test]
+    fn test_live_until_getters_use_test_ledger_outside_of_frames() {
+        let host = Host::test_host_for_testutils();
+        host.with_mut_ledger_info(|li| {
+            li.sequence_number = 100;
+            li.max_entry_ttl = 10000;
+            li.min_persistent_entry_ttl = 1000;
+            li.min_temp_entry_ttl = 16;
+        })
+        .unwrap();
+
+        let contract_id = host.register_test_contract_wasm(CONTRACT_STORAGE);
+        let call = || {
+            host.call(
+                contract_id,
+                Symbol::try_from_val(&host, &"put_persistent").unwrap(),
+                test_vec![&host, Symbol::try_from_small_str("key").unwrap(), 1234_u64].into(),
+            )
+            .unwrap();
+        };
+        call();
+        let instance_live_until = host
+            .get_contract_instance_live_until_ledger(contract_id)
+            .unwrap();
+        let code_live_until = host
+            .get_contract_code_live_until_ledger(contract_id)
+            .unwrap();
+        assert_eq!(instance_live_until, 100 + 1000 - 1);
+        assert_eq!(code_live_until, 100 + 1000 - 1);
+        // The lookups must not leave anything in the storage as they're not 
+        // using it.
+        assert!(host.try_borrow_storage().unwrap().map.map.is_empty());
+        call();
+    }
+
+    #[test]
     fn test_disabling_resource_limits_makes_budget_unlimited() {
         let host = Host::test_host_for_testutils();
         host.with_mut_ledger_info(|li| {

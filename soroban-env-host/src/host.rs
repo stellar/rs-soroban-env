@@ -3920,9 +3920,7 @@ impl Host {
     ) -> Result<u32, HostError> {
         let contract_id = self.contract_id_from_address(contract)?;
         let key = self.contract_instance_ledger_key(&contract_id)?;
-        let (_, live_until) = self
-            .try_borrow_storage_mut()?
-            .get_with_live_until_ledger(&key, self, None)?;
+        let (_, live_until) = self.get_entry_with_live_until_maybe_from_test_ledger(&key)?;
         live_until.ok_or_else(|| {
             self.err(
                 ScErrorType::Storage,
@@ -3941,46 +3939,57 @@ impl Host {
     ) -> Result<u32, HostError> {
         let contract_id = self.contract_id_from_address(contract)?;
         let key = self.contract_instance_ledger_key(&contract_id)?;
-        match self
-            .retrieve_contract_instance_from_storage(&key)?
+        let (instance_entry, _) = self.get_entry_with_live_until_maybe_from_test_ledger(&key)?;
+        let wasm_hash = match self
+            .extract_contract_instance_from_ledger_entry(&instance_entry)?
             .executable
         {
-            ContractExecutable::Wasm(wasm_hash) => {
-                let key = self.contract_code_ledger_key(&wasm_hash)?;
-                let (_, live_until) = self
-                    .try_borrow_storage_mut()?
-                    .get_with_live_until_ledger(&key, self, None)?;
-                live_until.ok_or_else(|| {
-                    self.err(
-                        ScErrorType::Storage,
-                        ScErrorCode::InternalError,
-                        "unexpected contract code without TTL for a contract",
-                        &[contract.into()],
-                    )
-                })
-            }
+            ContractExecutable::Wasm(wasm_hash) => wasm_hash,
             ContractExecutable::ExternalRef(external_ref) => {
-                let wasm_hash = self.resolve_external_ref_wasm_hash(&external_ref)?;
-                let key = self.contract_code_ledger_key(&wasm_hash)?;
-                let (_, live_until) = self
-                    .try_borrow_storage_mut()?
-                    .get_with_live_until_ledger(&key, self, None)?;
-                live_until.ok_or_else(|| {
-                    self.err(
-                        ScErrorType::Storage,
-                        ScErrorCode::InternalError,
-                        "unexpected contract code without TTL for a contract",
-                        &[contract.into()],
-                    )
-                })
+                let ref_key = self.executable_ref_ledger_key(&external_ref)?;
+                let (ref_entry, _) = self.get_entry_with_live_until_maybe_from_test_ledger(&ref_key)?;
+                self.wasm_hash_from_executable_ref_entry(&ref_entry)?
             }
             ContractExecutable::StellarAsset => Err(self.err(
                 ScErrorType::Storage,
                 ScErrorCode::InvalidInput,
                 "Stellar Asset Contracts don't have contract code",
                 &[],
-            )),
+            ))?,
+        };
+        let code_key = self.contract_code_ledger_key(&wasm_hash)?;
+        let (_, live_until) = self.get_entry_with_live_until_maybe_from_test_ledger(&code_key)?;
+        live_until.ok_or_else(|| {
+            self.err(
+                ScErrorType::Storage,
+                ScErrorCode::InternalError,
+                "unexpected contract code without TTL for a contract",
+                &[contract.into()],
+            )
+        })
+    }
+
+    /// Reads an entry with TTL from test ledger when it exists and when this is
+    /// called outside of contract frame. Otherwise, reads an entry with TTL
+    /// from the storage.
+    fn get_entry_with_live_until_maybe_from_test_ledger(
+        &self,
+        key: &Rc<crate::xdr::LedgerKey>,
+    ) -> Result<crate::storage::EntryWithLiveUntil, HostError> {
+        if self.try_borrow_context_stack()?.is_empty() {
+            if let Some(test_ledger) = self.try_borrow_test_ledger()?.as_ref() {
+                return test_ledger.get(key)?.ok_or_else(|| {
+                    self.err(
+                        ScErrorType::Storage,
+                        ScErrorCode::MissingValue,
+                        "trying to get non-existing value from the test ledger",
+                        &[],
+                    )
+                });
+            }
         }
+        self.try_borrow_storage_mut()?
+            .get_with_live_until_ledger(key, self, None)
     }
 
     /// Returns the ledger number until a current contract's data entry
