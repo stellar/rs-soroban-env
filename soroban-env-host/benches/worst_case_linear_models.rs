@@ -217,6 +217,17 @@ fn write_budget_params_code(
                     ty,
                 );
             }
+            ContractCostType::ValDeser => {
+                println!(
+                    "
+                    // This is an estimated upper bound from measurement. The
+                    // per-read cost measured across a range of value shapes is
+                    // 241-276 instructions, so this leaves about a quarter of
+                    // headroom.\n
+                    ContractCostType::{:?} => {{ cpu.const_term = 0; cpu.lin_term = ScaledU64::from_unscaled_u64(350); }}",
+                    ty,
+                );
+            }
             _ => match params.get(&CostType::Contract(*ty)) {
                 Some((cpu, _)) => println!(
                     "ContractCostType::{:?} => {{ cpu.const_term = {}; cpu.lin_term = {:?}; }}",
@@ -269,9 +280,10 @@ fn write_budget_params_code(
             ContractCostType::ValDeser => {
                 println!(
                     "
-                    // This is analytically derived from calibration on highly nested
-                    // xdr structures.\n
-                    ContractCostType::{:?} => {{ mem.const_term = 0; mem.lin_term = ScaledU64::from_unscaled_u64(3); }}",
+                    // This is an analytical estimate. A read fills at most one 96-byte
+                    // `ScVal` slot, and the decoder grows its vectors by doubling, so
+                    // two slots (192 bytes) per read covers it.\n
+                    ContractCostType::{:?} => {{ mem.const_term = 0; mem.lin_term = ScaledU64::from_unscaled_u64(192); }}",
                     ty
                 )
             }

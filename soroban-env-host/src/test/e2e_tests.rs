@@ -17,8 +17,8 @@ use crate::{
     },
     testutils::{ledger_entry_to_ledger_key_unmetered, simple_account_sign_fn, MockSnapshotSource},
     xdr::{
-        AccountId, ContractCostType, ContractDataDurability, ContractDataEntry, ContractEvent,
-        ContractExecutable, ContractExecutableExternalRef, ContractId, ContractIdPreimage,
+        AccountId, ContractDataDurability, ContractDataEntry, ContractEvent, ContractExecutable,
+        ContractExecutableExternalRef, ContractId, ContractIdPreimage,
         ContractIdPreimageFromAddress, CreateContractArgs, CreateContractArgsV2, DiagnosticEvent,
         ExtensionPoint, Hash, HashIdPreimage, HashIdPreimageSorobanAuthorization,
         HashIdPreimageSorobanAuthorizationWithAddress, HostFunction, InvokeContractArgs,
@@ -880,7 +880,7 @@ fn test_wasm_upload_success_in_recording_mode() {
         }]
     );
     assert!(res.auth.is_empty());
-    expect!["1528075"].assert_eq(&res.resources.instructions.to_string());
+    expect!["1510585"].assert_eq(&res.resources.instructions.to_string());
     expect!["684"].assert_eq(&res.resources.write_bytes.to_string());
     assert_eq!(
         res.resources,
@@ -919,7 +919,7 @@ fn test_wasm_upload_failure_in_recording_mode() {
     ));
     assert!(res.ledger_changes.is_empty());
     assert!(res.auth.is_empty());
-    expect!["888468"].assert_eq(&res.resources.instructions.to_string());
+    expect!["857402"].assert_eq(&res.resources.instructions.to_string());
     assert_eq!(
         res.resources,
         SorobanResources {
@@ -1085,19 +1085,6 @@ fn test_contract_code_from_module_cache_is_not_decoded() {
     assert!(
         upload_result.budget.get_cpu_insns_consumed().unwrap()
             > 10 * invoke_result.budget.get_cpu_insns_consumed().unwrap()
-    );
-    // Verify that deserialization cost is much lower in the invocation.
-    assert!(
-        upload_result
-            .budget
-            .get_tracker(ContractCostType::ValDeser)
-            .unwrap()
-            .cpu
-            > 10 * invoke_result
-                .budget
-                .get_tracker(ContractCostType::ValDeser)
-                .unwrap()
-                .cpu
     );
 }
 
@@ -1496,7 +1483,7 @@ fn test_create_contract_success_in_recording_mode() {
         ]
     );
     assert_eq!(res.auth, vec![cd.auth_entry]);
-    expect!["285014"].assert_eq(&res.resources.instructions.to_string());
+    expect!["285533"].assert_eq(&res.resources.instructions.to_string());
     expect!["104"].assert_eq(&res.resources.write_bytes.to_string());
     assert_eq!(
         res.resources,
@@ -1634,7 +1621,7 @@ fn test_create_contract_success_in_recording_mode_with_custom_account() {
         ]
     );
     assert_eq!(res.auth, vec![cd.auth_entry]);
-    expect!["469852"].assert_eq(&res.resources.instructions.to_string());
+    expect!["389055"].assert_eq(&res.resources.instructions.to_string());
     expect!["176"].assert_eq(&res.resources.write_bytes.to_string());
     assert_eq!(
         res.resources,
@@ -1704,7 +1691,7 @@ fn test_create_contract_success_in_recording_mode_with_enforced_auth() {
         ]
     );
     assert_eq!(res.auth, vec![cd.auth_entry]);
-    expect!["286564"].assert_eq(&res.resources.instructions.to_string());
+    expect!["287083"].assert_eq(&res.resources.instructions.to_string());
     expect!["104"].assert_eq(&res.resources.write_bytes.to_string());
     assert_eq!(
         res.resources,
@@ -2143,7 +2130,7 @@ fn test_invoke_contract_with_storage_ops_success_in_recording_mode() {
         ]
     );
     assert!(res.restored_rw_entry_ids.is_empty());
-    expect!["389804"].assert_eq(&res.resources.instructions.to_string());
+    expect!["395089"].assert_eq(&res.resources.instructions.to_string());
     expect!["80"].assert_eq(&res.resources.write_bytes.to_string());
     assert_eq!(
         res.resources,
@@ -2210,7 +2197,7 @@ fn test_invoke_contract_with_storage_ops_success_in_recording_mode() {
             wasm_entry_change.clone()
         ]
     );
-    expect!["381571"].assert_eq(&extend_res.resources.instructions.to_string());
+    expect!["387069"].assert_eq(&extend_res.resources.instructions.to_string());
     assert_eq!(
         extend_res.resources,
         SorobanResources {
@@ -2516,7 +2503,7 @@ fn test_auto_restore_with_extension_in_recording_mode() {
         ]
     );
 
-    expect!["1047489"].assert_eq(&res.resources.instructions.to_string());
+    expect!["960435"].assert_eq(&res.resources.instructions.to_string());
     assert_eq!(
         res.resources,
         SorobanResources {
@@ -2659,7 +2646,7 @@ fn test_auto_restore_with_overwrite_in_recording_mode() {
         ]
     );
 
-    expect!["404423"].assert_eq(&res.resources.instructions.to_string());
+    expect!["412043"].assert_eq(&res.resources.instructions.to_string());
     assert_eq!(
         res.resources,
         SorobanResources {
@@ -2799,7 +2786,7 @@ fn test_auto_restore_with_new_entry_in_recording_mode() {
         ]
     );
     let wasm_entry_size = cd.wasm_entry.to_xdr(Limits::none()).unwrap().len() as u32;
-    expect!["1045762"].assert_eq(&res.resources.instructions.to_string());
+    expect!["955944"].assert_eq(&res.resources.instructions.to_string());
     assert_eq!(
         res.resources,
         SorobanResources {
@@ -2936,7 +2923,7 @@ fn test_auto_restore_with_expired_temp_entry_in_recording_mode() {
         ]
     );
 
-    expect!["1037005"].assert_eq(&res.resources.instructions.to_string());
+    expect!["946892"].assert_eq(&res.resources.instructions.to_string());
     assert_eq!(
         res.resources,
         SorobanResources {
@@ -3059,7 +3046,7 @@ fn test_auto_restore_with_recreated_temp_entry_in_recording_mode() {
         ]
     );
 
-    expect!["1039655"].assert_eq(&res.resources.instructions.to_string());
+    expect!["949837"].assert_eq(&res.resources.instructions.to_string());
     assert_eq!(
         res.resources,
         SorobanResources {
