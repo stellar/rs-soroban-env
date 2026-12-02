@@ -68,15 +68,15 @@ impl Default for BudgetTracker {
                 ContractCostType::MemCmp => init_input(),   // number of bytes in host to compare
                 ContractCostType::DispatchHostFunction => (),
                 ContractCostType::VisitObject => (),
-                // The inputs for `ValSer` and `ValDeser` are subtly different:
+                // The inputs for `ValSer` and `ValDeser` are different:
                 // `ValSer` works recursively via `WriteXdr`, and each leaf call charges the budget,
                 // and the input is the number of bytes of a leaf entity.
-                // `ValDeser` charges the budget at the top level. Call to `read_xdr` works through
-                // the bytes buffer recursively without worrying about budget charging. So the input
-                // is the length of the total buffer.
+                // `ValDeser` is charged once per decode, after `ReadXdr` has worked through the
+                // buffer, and the input is the number of leaf reads it made. The bytes of the
+                // buffer are charged separately, as `MemAlloc` and `MemCpy`.
                 // This has implication on how their calibration should be set up.
                 ContractCostType::ValSer => init_input(), // number of bytes in the result buffer
-                ContractCostType::ValDeser => init_input(), // number of bytes in the input buffer
+                ContractCostType::ValDeser => init_input(), // number of reads made by the decoder
                 ContractCostType::ComputeSha256Hash => init_input(), // number of bytes in the buffer
                 ContractCostType::ComputeEd25519PubKey => (),
                 ContractCostType::VerifyEd25519Sig => init_input(), // length of the signed message
@@ -381,9 +381,12 @@ impl Default for BudgetImpl {
                     cpu.const_term = 221;
                     cpu.lin_term = ScaledU64(26);
                 }
+                // This is an estimated upper bound from measurement. The
+                // per-read cost is measured across a range of value shapes with
+                // some added headroom.
                 ContractCostType::ValDeser => {
-                    cpu.const_term = 331;
-                    cpu.lin_term = ScaledU64(4369);
+                    cpu.const_term = 0;
+                    cpu.lin_term = ScaledU64::from_unscaled_u64(350);
                 }
                 ContractCostType::ComputeSha256Hash => {
                     cpu.const_term = 3636;
@@ -772,9 +775,12 @@ impl Default for BudgetImpl {
                     mem.const_term = 242;
                     mem.lin_term = ScaledU64::from_unscaled_u64(3);
                 }
+                // This is an analytical estimate. A read fills at most one 96-byte
+                // `ScVal` slot, and the decoder grows its vectors by doubling, so
+                // two slots (192 bytes) per read covers it.
                 ContractCostType::ValDeser => {
                     mem.const_term = 0;
-                    mem.lin_term = ScaledU64::from_unscaled_u64(3);
+                    mem.lin_term = ScaledU64::from_unscaled_u64(192);
                 }
                 ContractCostType::ComputeSha256Hash => {
                     mem.const_term = 0;
