@@ -189,6 +189,9 @@ fn ml_dsa_cross_variant_confusion() {
     let msg = b"attestation payload";
     let (pk44, sig44) = fixture_for("ML-DSA-44", 6, msg, b"");
     let (pk65, sig65) = fixture_for("ML-DSA-65", 6, msg, b"");
+    let (pk87, sig87) = fixture_for("ML-DSA-87", 6, msg, b"");
+    // Each parameter set must reject the key and signature of every other
+    // parameter set. All six ordered mismatches are checked below.
     // 65-sized inputs into the _44 function.
     assert!(
         HostError::result_matches_err(
@@ -197,6 +200,14 @@ fn ml_dsa_cross_variant_confusion() {
         ),
         "65 inputs into _44"
     );
+    // 87-sized inputs into the _44 function.
+    assert!(
+        HostError::result_matches_err(
+            host_verify_ml_dsa(&host, "ML-DSA-44", &pk87, msg, &sig87, b""),
+            (ScErrorType::Crypto, ScErrorCode::InvalidInput)
+        ),
+        "87 inputs into _44"
+    );
     // 44-sized inputs into the _65 function.
     assert!(
         HostError::result_matches_err(
@@ -204,6 +215,30 @@ fn ml_dsa_cross_variant_confusion() {
             (ScErrorType::Crypto, ScErrorCode::InvalidInput)
         ),
         "44 inputs into _65"
+    );
+    // 87-sized inputs into the _65 function.
+    assert!(
+        HostError::result_matches_err(
+            host_verify_ml_dsa(&host, "ML-DSA-65", &pk87, msg, &sig87, b""),
+            (ScErrorType::Crypto, ScErrorCode::InvalidInput)
+        ),
+        "87 inputs into _65"
+    );
+    // 44-sized inputs into the _87 function.
+    assert!(
+        HostError::result_matches_err(
+            host_verify_ml_dsa(&host, "ML-DSA-87", &pk44, msg, &sig44, b""),
+            (ScErrorType::Crypto, ScErrorCode::InvalidInput)
+        ),
+        "44 inputs into _87"
+    );
+    // 65-sized inputs into the _87 function.
+    assert!(
+        HostError::result_matches_err(
+            host_verify_ml_dsa(&host, "ML-DSA-87", &pk65, msg, &sig65, b""),
+            (ScErrorType::Crypto, ScErrorCode::InvalidInput)
+        ),
+        "65 inputs into _87"
     );
 }
 
