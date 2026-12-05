@@ -684,8 +684,11 @@ impl MeteredClone for SorobanAuthorizedInvocation {
     const IS_SHALLOW: bool = false;
 
     fn charge_for_substructure(&self, budget: impl AsBudget) -> Result<(), HostError> {
-        self.function.charge_for_substructure(budget.clone())?;
-        self.sub_invocations.charge_for_substructure(budget)
+        let mut budget_clone = budget.as_budget().clone();
+        budget_clone.with_limited_depth(|_| {
+            self.function.charge_for_substructure(budget.clone())?;
+            self.sub_invocations.charge_for_substructure(budget)
+        })
     }
 }
 
