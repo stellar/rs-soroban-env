@@ -17,8 +17,8 @@ use crate::{
         ContractIdPreimage, CreateContractArgsV2, Duration, LedgerEntryData, PublicKey, ScAddress,
         ScBytes, ScErrorCode, ScErrorType, ScString, ScSymbol, ScVal, TimePoint, SCSYMBOL_LIMIT,
     },
-    AddressObject, Bool, BytesObject, Compare, ContractTtlExtension, ConversionError, EnvBase,
-    Error, ExecutableTagObject, LedgerInfo, MapObject, Object, StorageType, StringObject, Symbol,
+    AddressObject, Bool, BytesObject, Compare, ContractTtlExtension, EnvBase, Error,
+    ExecutableTagObject, LedgerInfo, MapObject, Object, StorageType, StringObject, Symbol,
     SymbolObject, SymbolSmall, TryFromVal, TryIntoVal, Val, VecObject, VmCaller, VmCallerEnv, Void,
 };
 
@@ -1499,7 +1499,7 @@ impl VmCallerEnv for Host {
                 b.as_slice(),
             )?))
         })?;
-        I256Val::try_from_val(self, &num).map_err(|_| ConversionError.into())
+        self.map_err(I256Val::try_from_val(self, &num))
     }
 
     fn i256_val_to_be_bytes(
