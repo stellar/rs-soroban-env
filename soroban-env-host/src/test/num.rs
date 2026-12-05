@@ -424,6 +424,23 @@ fn test_i256_bytes_roundtrip() -> Result<(), HostError> {
 }
 
 #[test]
+fn test_i256_val_from_be_bytes_preserves_budget_error() -> Result<(), HostError> {
+    let host = Host::test_host();
+    // Value outside I256Small range so conversion allocates a HostObject::I256.
+    let num = I256::from_words(-4353239472894, 6576786237846);
+    let bo = host.bytes_new_from_slice(num.to_be_bytes().as_slice())?;
+    // Allow CPU for visit_obj + fixed_length_bytes_from_slice, but leave 0 memory
+    // budget so add_host_object inside I256Val::try_from_val fails with Budget::ExceededLimit.
+    host.budget_ref().reset_limits(u64::MAX, 0)?;
+    let res = host.i256_val_from_be_bytes(bo);
+    assert!(
+        HostError::result_matches_err(res, (ScErrorType::Budget, ScErrorCode::ExceededLimit)),
+        "expected Budget::ExceededLimit from i256_val_from_be_bytes"
+    );
+    Ok(())
+}
+
+#[test]
 fn test_u256_bytes_roundtrip() -> Result<(), HostError> {
     let host = observe_host!(Host::test_host());
     let num = U256::from_words(4353239472894, 6576786237846);
