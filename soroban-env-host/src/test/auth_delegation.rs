@@ -1917,3 +1917,53 @@ fn test_deeply_nested_delegate_tree_is_rejected() {
         (ScErrorType::Context, ScErrorCode::ExceededLimit)
     ));
 }
+
+#[test]
+fn test_deeply_nested_authorized_invocation_is_rejected() {
+    use crate::host::metered_clone::MeteredClone;
+
+    let build_entry = |depth: u32, address_sc: crate::xdr::ScAddress| {
+        let mut current = SorobanAuthorizedInvocation {
+            function: SorobanAuthorizedFunction::ContractFn(InvokeContractArgs {
+                contract_address: address_sc.clone(),
+                function_name: "auth_fn".try_into().unwrap(),
+                args: Default::default(),
+            }),
+            sub_invocations: Default::default(),
+        };
+        for _ in 1..depth {
+            current = SorobanAuthorizedInvocation {
+                function: SorobanAuthorizedFunction::ContractFn(InvokeContractArgs {
+                    contract_address: address_sc.clone(),
+                    function_name: "auth_fn".try_into().unwrap(),
+                    args: Default::default(),
+                }),
+                sub_invocations: vec![current].try_into().unwrap(),
+            };
+        }
+        SorobanAuthorizationEntry {
+            credentials: SorobanCredentials::SourceAccount,
+            root_invocation: current,
+        }
+    };
+
+    let test = DelegatedAuthTest::setup(1);
+    test.host.budget_ref().reset_unlimited().unwrap();
+    let address_sc = test.contracts[0].to_sc_address().unwrap();
+
+    // Exact depth limit should succeed for both MeteredClone and AuthorizedInvocation::from_xdr.
+    let at_limit = build_entry(DEFAULT_HOST_DEPTH_LIMIT, address_sc.clone());
+    assert!(at_limit.metered_clone(&test.host).is_ok());
+    assert!(test.host.set_authorization_entries(vec![at_limit]).is_ok());
+
+    // Exceeding depth limit by 1 must fail with Context::ExceededLimit in both paths.
+    let over_limit = build_entry(DEFAULT_HOST_DEPTH_LIMIT + 1, address_sc);
+    assert!(HostError::result_matches_err(
+        over_limit.metered_clone(&test.host),
+        (ScErrorType::Context, ScErrorCode::ExceededLimit)
+    ));
+    assert!(HostError::result_matches_err(
+        test.host.set_authorization_entries(vec![over_limit]),
+        (ScErrorType::Context, ScErrorCode::ExceededLimit)
+    ));
+}

@@ -848,15 +848,17 @@ impl AuthorizedInvocation {
         host: &Host,
         xdr_invocation: xdr::SorobanAuthorizedInvocation,
     ) -> Result<Self, HostError> {
-        let sub_invocations_xdr = xdr_invocation.sub_invocations.into_vec();
-        let sub_invocations = sub_invocations_xdr
-            .into_iter()
-            .map(|a| AuthorizedInvocation::from_xdr(host, a))
-            .metered_collect::<Result<Vec<_>, _>>(host)??;
-        Ok(Self {
-            function: AuthorizedFunction::from_xdr(host, xdr_invocation.function)?,
-            sub_invocations,
-            is_exhausted: false,
+        host.budget_cloned().with_limited_depth(|_| {
+            let sub_invocations_xdr = xdr_invocation.sub_invocations.into_vec();
+            let sub_invocations = sub_invocations_xdr
+                .into_iter()
+                .map(|a| AuthorizedInvocation::from_xdr(host, a))
+                .metered_collect::<Result<Vec<_>, _>>(host)??;
+            Ok(Self {
+                function: AuthorizedFunction::from_xdr(host, xdr_invocation.function)?,
+                sub_invocations,
+                is_exhausted: false,
+            })
         })
     }
 
