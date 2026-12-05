@@ -47,6 +47,7 @@ impl wasmi::core::HostError for HostError {}
 
 const WASM_STD_MEM_PAGE_SIZE_IN_BYTES: u32 = 0x10000;
 
+#[must_use]
 struct VmInstantiationTimer {
     #[cfg(not(target_family = "wasm"))]
     host: Host,
@@ -250,7 +251,7 @@ impl Vm {
         cost_inputs: VersionedContractCodeCostInputs,
     ) -> Result<Rc<Self>, HostError> {
         let _span = tracy_span!("Vm::new");
-        VmInstantiationTimer::new(host.clone());
+        let _timer = VmInstantiationTimer::new(host.clone());
         let parsed_module = ParsedModule::new_with_isolated_engine(host, wasm, cost_inputs)?;
         let wasmi_linker = parsed_module.make_wasmi_linker(host)?;
         Self::from_parsed_module_and_wasmi_linker(host, contract_id, parsed_module, &wasmi_linker)

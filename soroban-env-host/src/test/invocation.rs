@@ -45,6 +45,23 @@ fn invoke_single_contract_function() -> Result<(), HostError> {
 }
 
 #[test]
+fn vm_instantiation_timer_tracks_elapsed_time() -> Result<(), HostError> {
+    let host = Host::test_host();
+    let contract_id = xdr::ContractId(xdr::Hash([0; 32]));
+    let start = std::time::Instant::now();
+    let _vm = crate::Vm::new(&host, contract_id, VEC)?;
+    let wall_ns = start.elapsed().as_nanos() as u64;
+    let tracked_ns = host
+        .as_budget()
+        .get_time(ContractCostType::VmInstantiation)?;
+    assert!(
+        tracked_ns > 0 && tracked_ns >= wall_ns / 4,
+        "expected VmInstantiation timer ({tracked_ns} ns) to cover VM instantiation ({wall_ns} ns)"
+    );
+    Ok(())
+}
+
+#[test]
 fn invoke_alloc() -> Result<(), HostError> {
     let host = observe_host!(Host::test_host_with_recording_footprint());
     host.enable_debug()?;
