@@ -3044,6 +3044,15 @@ mod cap_85_executable_reference {
             .unwrap();
         assert_eq!(res, 7);
 
+        // Requiring the created contract's auth from another contract in recording
+        // mode loads its Wasm through the reference when the frame closes.
+        host.with_test_contract_frame(
+            host.contract_id_from_address(owner).unwrap(),
+            Symbol::try_from_small_str("auth").unwrap(),
+            || host.require_auth(created_address).map(Into::into),
+        )
+        .unwrap();
+
         // get_address_executable resolves the reference to the actual Wasm
         // hash for developer convenience.
         let exec = AddressExecutable::try_from_val(
