@@ -2867,10 +2867,10 @@ impl AccountAuthorizationTracker {
                     }
                     ContractExecutable::ExternalRef(external_ref) => {
                         let ref_key = host.executable_ref_ledger_key(&external_ref)?;
-                        if let Some(ref_entry) = host
+                        let ref_entry = host
                             .try_borrow_storage_mut()?
-                            .try_get(&ref_key, host, None)?
-                        {
+                            .try_get(&ref_key, host, None)?;
+                        if let Some(ref_entry) = ref_entry {
                             if let LedgerEntryData::ContractData(e) = &ref_entry.data {
                                 if let ScVal::Bytes(bytes) = &e.val {
                                     if let Ok(wasm_hash) = host
