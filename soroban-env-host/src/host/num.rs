@@ -1,3 +1,43 @@
+use crate::{Host, HostError, I256Small, I256Val, U256Small, U256Val, U32Val, I256, U256};
+
+// The generic Val conversion reads four 64-bit pieces through Env. Within
+// the host we can read the entire operand in one metered object visit.
+pub(super) trait ReadOperand {
+    type Number;
+
+    fn read(self, host: &Host) -> Result<Self::Number, HostError>;
+}
+
+impl ReadOperand for U256Val {
+    type Number = U256;
+
+    fn read(self, host: &Host) -> Result<U256, HostError> {
+        if let Ok(small) = U256Small::try_from(self) {
+            return Ok(small.into());
+        }
+        host.visit_obj(self.try_into()?, |n: &U256| Ok(*n))
+    }
+}
+
+impl ReadOperand for I256Val {
+    type Number = I256;
+
+    fn read(self, host: &Host) -> Result<I256, HostError> {
+        if let Ok(small) = I256Small::try_from(self) {
+            return Ok(small.into());
+        }
+        host.visit_obj(self.try_into()?, |n: &I256| Ok(*n))
+    }
+}
+
+impl ReadOperand for U32Val {
+    type Number = u32;
+
+    fn read(self, _: &Host) -> Result<u32, HostError> {
+        Ok(self.into())
+    }
+}
+
 #[macro_export]
 macro_rules! impl_wrapping_obj_from_num {
     ($host_fn: ident, $hot: ty, $obj: ty, $num: ty) => {
@@ -21,8 +61,8 @@ macro_rules! impl_bignum_host_fns {
     (@core $host: ident, $lhs_val: ident, $rhs_val: ident, $maybe_res: ident,
            $method: ident, $num: ty, $cost: ident) => {
         $host.charge_budget(ContractCostType::$cost, None)?;
-        let lhs: $num = $lhs_val.to_val().try_into_val($host)?;
-        let rhs = $rhs_val.to_val().try_into_val($host)?;
+        let lhs: $num = self::num::ReadOperand::read($lhs_val, $host)?;
+        let rhs = self::num::ReadOperand::read($rhs_val, $host)?;
         $maybe_res = lhs.$method(rhs);
     };
     ($host_fn: ident, $method: ident, $num: ty, $valty: ty, $operand_valty: ty, $cost: ident) => {
