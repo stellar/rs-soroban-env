@@ -278,6 +278,34 @@ where
 }
 
 #[test]
+fn test_256_bit_operand_visits() -> Result<(), HostError> {
+    use crate::xdr::ContractCostType::VisitObject;
+
+    let host = Host::test_host();
+    let budget = host.as_budget();
+    let max = U256Val::try_from_val(&host, &U256::MAX)?;
+    let min = I256Val::try_from_val(&host, &I256::MIN)?;
+
+    // Keep the results inline so only input objects incur visits. Each
+    // object gets one argument integrity check and one typed read.
+    budget.reset_tracker()?;
+    let zero = host.u256_sub(max, max)?;
+    assert_eq!(budget.get_tracker(VisitObject)?.iterations, 4);
+    assert_eq!(U256::try_from_val(&host, &zero.to_val())?, U256::ZERO);
+
+    budget.reset_tracker()?;
+    let neg_one = host.i256_shr(min, 255_u32.into())?;
+    assert_eq!(budget.get_tracker(VisitObject)?.iterations, 2);
+    assert_eq!(I256::try_from_val(&host, &neg_one.to_val())?, I256::new(-1));
+
+    budget.reset_tracker()?;
+    let sum = host.i256_checked_add(neg_one, neg_one)?;
+    assert_eq!(budget.get_tracker(VisitObject)?.iterations, 0);
+    assert_eq!(I256::try_from_val(&host, &sum)?, I256::new(-2));
+    Ok(())
+}
+
+#[test]
 fn test_u256_arith() -> Result<(), HostError> {
     let host = observe_host!(Host::test_host());
     // add
