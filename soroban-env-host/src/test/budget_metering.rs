@@ -5,16 +5,17 @@ use crate::{
     host::{
         declared_size::DeclaredSizeForMetering,
         metered_clone::{MeteredClone, MeteredIterator},
-        metered_xdr::metered_write_xdr,
+        metered_xdr::{metered_from_xdr_with_budget, metered_write_xdr, MAX_READS_PER_DECODE},
     },
     host_object::HostVec,
     xdr::{
         AccountId, ContractCostType, ContractExecutable, ContractExecutableExternalRef, ContractId,
         ContractIdPreimage, ContractIdPreimageFromAddress, CreateContractArgs,
-        CreateContractArgsV2, Hash, HostFunction, InvokeContractArgs, PublicKey, ScAddress, ScMap,
-        ScMapEntry, ScString, ScVal, Uint256,
+        CreateContractArgsV2, Hash, HostFunction, InvokeContractArgs, PublicKey, ScAddress,
+        ScBytes, ScMap, ScMapEntry, ScString, ScVal, Uint256, WriteXdr,
     },
     AddressObject, Compare, Env, ErrorHandler, Host, HostError, Symbol, U32Val, Val,
+    DEFAULT_XDR_RW_LIMITS,
 };
 use expect_test::{self, expect};
 use soroban_env_common::xdr::{ScErrorCode, ScErrorType};
@@ -211,7 +212,9 @@ fn metered_xdr() -> Result<(), HostError> {
     host.with_budget(|budget| {
         assert_eq!(
             budget.get_tracker(ContractCostType::ValDeser)?.inputs,
-            Some(w.len() as u64)
+            // The number of reads: the length, four per entry (two tags
+            // and two values), and the end-of-input probe.
+            Some(10)
         );
         Ok(())
     })?;
@@ -240,6 +243,100 @@ fn metered_xdr_out_of_budget() -> Result<(), HostError> {
     let res = metered_write_xdr(host.budget_ref(), &scmap, &mut w);
     let code = (ScErrorType::Budget, ScErrorCode::ExceededLimit);
     assert!(HostError::result_matches_err(res, code));
+    Ok(())
+}
+
+// Decoding this makes `n + 4` reads: tag, option flag, length, one per element,
+// and the end-of-input probe.
+fn vec_of_voids(n: usize) -> ScVal {
+    ScVal::Vec(Some(vec![ScVal::Void; n].try_into().unwrap()))
+}
+
+// Decodes `value` and checks the three charges: the input bytes as `MemAlloc`
+// and `MemCpy`, then `reads` as `ValDeser`.
+fn assert_decode_charges(value: &ScVal, reads: u64) -> Result<(), HostError> {
+    let (cpu_per_read, mem_per_read) = (10, 1);
+    let host = Host::test_host_with_prng()
+        .test_budget(u64::MAX, u64::MAX)
+        .enable_model(ContractCostType::ValDeser, 0, cpu_per_read, 0, mem_per_read);
+    let buf = value.to_xdr(DEFAULT_XDR_RW_LIMITS).unwrap();
+    let decoded: ScVal = host.metered_from_xdr(&buf)?;
+    assert_eq!(&decoded, value);
+
+    host.with_budget(|budget| {
+        let alloc = budget.get_tracker(ContractCostType::MemAlloc)?;
+        assert_eq!(alloc.iterations, 1);
+        assert_eq!(alloc.inputs, Some(buf.len() as u64));
+        let cpy = budget.get_tracker(ContractCostType::MemCpy)?;
+        assert_eq!(cpy.iterations, 1);
+        assert_eq!(cpy.inputs, Some(buf.len() as u64));
+
+        let deser = budget.get_tracker(ContractCostType::ValDeser)?;
+        assert_eq!(deser.iterations, 1);
+        assert_eq!(deser.inputs, Some(reads));
+        assert_eq!(deser.cpu, cpu_per_read * reads);
+        assert_eq!(deser.mem, mem_per_read * reads);
+        Ok(())
+    })
+}
+
+#[test]
+fn metered_xdr_decode_charges_bytes_up_front_and_reads_after() -> Result<(), HostError> {
+    // Reads scale with the number of items: 7 for a vector of three `Void`s.
+    assert_decode_charges(&vec_of_voids(3), 7)?;
+
+    // A 64 KiB byte string is 4 reads, the buffers portion is covered by
+    // MemAlloc and MemCpy.
+    let bytes = ScVal::Bytes(ScBytes(vec![7u8; 65_536].try_into().unwrap()));
+    assert_decode_charges(&bytes, 4)
+}
+
+#[test]
+fn metered_xdr_decode_past_the_read_limit() -> Result<(), HostError> {
+    let host = Host::test_host_with_prng()
+        .test_budget(u64::MAX, u64::MAX)
+        .enable_model(ContractCostType::ValDeser, 0, 10, 0, 1);
+
+    // Exactly at the limit.
+    let value = vec_of_voids(MAX_READS_PER_DECODE as usize - 4);
+    let buf = value.to_xdr(DEFAULT_XDR_RW_LIMITS).unwrap();
+    let decoded: ScVal = metered_from_xdr_with_budget(&buf, host.budget_ref())?;
+    assert_eq!(decoded, value);
+    assert_eq!(
+        host.budget_ref()
+            .get_tracker(ContractCostType::ValDeser)?
+            .inputs,
+        Some(MAX_READS_PER_DECODE)
+    );
+
+    // One read more. The budget could pay for it, but the limit refuses it.
+    let buf = vec_of_voids(MAX_READS_PER_DECODE as usize - 3)
+        .to_xdr(DEFAULT_XDR_RW_LIMITS)
+        .unwrap();
+    let res = metered_from_xdr_with_budget::<ScVal>(&buf, host.budget_ref());
+    let code = (ScErrorType::Budget, ScErrorCode::ExceededLimit);
+    assert!(HostError::result_matches_err(res, code));
+    Ok(())
+}
+
+#[test]
+fn metered_xdr_decode_out_of_budget() -> Result<(), HostError> {
+    // Memory for 1,000 reads; the decode makes 1,004, well within the read
+    // limit.
+    let host = Host::test_host_with_prng()
+        .test_budget(u64::MAX, 1_000)
+        .enable_model(ContractCostType::ValDeser, 0, 10, 0, 1);
+    let buf = vec_of_voids(1_000).to_xdr(DEFAULT_XDR_RW_LIMITS).unwrap();
+    let res = host.metered_from_xdr::<ScVal>(&buf);
+    let code = (ScErrorType::Budget, ScErrorCode::ExceededLimit);
+    assert!(HostError::result_matches_err(res, code));
+    // The decode ran to the end; it is the charge for its reads that failed.
+    assert_eq!(
+        host.budget_ref()
+            .get_tracker(ContractCostType::ValDeser)?
+            .inputs,
+        Some(1_004)
+    );
     Ok(())
 }
 
@@ -489,8 +586,8 @@ fn total_amount_charged_from_random_inputs() -> Result<(), HostError> {
 
     let expected = expect![[r#"
         ===============================================================================================================================================================================
-        Cpu limit: 100000000; used: 72364847
-        Mem limit: 41943040; used: 727679
+        Cpu limit: 100000000; used: 72397051
+        Mem limit: 41943040; used: 747146
         ===============================================================================================================================================================================
         CostType                           iterations     input          cpu_insns      mem_bytes      const_term_cpu      lin_term_cpu        const_term_mem      lin_term_mem        
         WasmInsnExec                       246            None           984            0              4                   0                   0                   0                   
@@ -500,7 +597,7 @@ fn total_amount_charged_from_random_inputs() -> Result<(), HostError> {
         DispatchHostFunction               176            None           51920          0              295                 0                   0                   0                   
         VisitObject                        97             None           5820           0              60                  0                   0                   0                   
         ValSer                             1              Some(49)       230            389            221                 26                  242                 384                 
-        ValDeser                           1              Some(103)      3846           309            331                 4369                0                   384                 
+        ValDeser                           1              Some(103)      36050          19776          0                   44800               0                   24576               
         ComputeSha256Hash                  1              Some(193)      14210          0              3636                7013                0                   0                   
         ComputeEd25519PubKey               226            None           10038920       0              44420               0                   0                   0                   
         VerifyEd25519Sig                   1              Some(227)      714188         0              706689              4229                0                   0                   
@@ -591,8 +688,8 @@ fn total_amount_charged_from_random_inputs() -> Result<(), HostError> {
         ===============================================================================================================================================================================
         Internal details (diagnostics info, does not affect fees) 
         Total # times meter was called: 70
-        Shadow cpu limit: 100000000; used: 72364847
-        Shadow mem limit: 41943040; used: 727679
+        Shadow cpu limit: 100000000; used: 72397051
+        Shadow mem limit: 41943040; used: 747146
         ===============================================================================================================================================================================
 
     "#]];

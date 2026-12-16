@@ -10,7 +10,10 @@ use crate::storage::SnapshotSource;
 use crate::{
     auth::RecordedAuthPayload,
     storage::is_persistent_key,
-    xdr::{ContractEvent, ReadXdr, ScVal, SorobanAddressCredentials, SorobanCredentials, WriteXdr},
+    xdr::{
+        ContractEvent, ReadXdr, ScBytes, ScMap, ScMapEntry, ScSymbol, ScVal, ScVec,
+        SorobanAddressCredentials, SorobanCredentials, WriteXdr,
+    },
 };
 use crate::{
     budget::{AsBudget, Budget},
@@ -633,6 +636,46 @@ fn storage_footprint_to_ledger_footprint(
     })
 }
 
+/// Builds a stand-in for the signature that a recorded authorization entry
+/// will carry once it is signed, so that decoding the recorded entry costs
+/// about what decoding the signed one will.
+///
+/// Decoding is charged by the number of XDR items read, not by the number of
+/// bytes, so the stand-in has the structure of real signatures rather than
+/// just their size: a vector of `{public_key, signature}` maps, which is what
+/// classic accounts use. Three of them over-estimate the common case of a
+/// single signature.
+#[cfg(any(test, feature = "recording_mode"))]
+fn emulated_signature(budget: &Budget) -> Result<ScVal, HostError> {
+    const EMULATED_SIGNATURE_COUNT: usize = 3;
+    const PUBLIC_KEY: (&str, usize) = ("public_key", 32);
+    const SIGNATURE: (&str, usize) = ("signature", 64);
+
+    budget.with_observable_shadow_mode(|| {
+        let bytes_per_signature =
+            PUBLIC_KEY.0.len() + PUBLIC_KEY.1 + SIGNATURE.0.len() + SIGNATURE.1;
+        Vec::<ScVal>::charge_bulk_init_cpy(EMULATED_SIGNATURE_COUNT as u64, budget)?;
+        Vec::<ScMapEntry>::charge_bulk_init_cpy(2 * EMULATED_SIGNATURE_COUNT as u64, budget)?;
+        Vec::<u8>::charge_bulk_init_cpy(
+            (EMULATED_SIGNATURE_COUNT * bytes_per_signature) as u64,
+            budget,
+        )?;
+
+        let field = |(name, len): (&str, usize)| -> Result<ScMapEntry, HostError> {
+            Ok(ScMapEntry {
+                key: ScVal::Symbol(ScSymbol(name.try_into()?)),
+                val: ScVal::Bytes(ScBytes(vec![0_u8; len].try_into()?)),
+            })
+        };
+        let signature = ScVal::Map(Some(ScMap(
+            vec![field(PUBLIC_KEY)?, field(SIGNATURE)?].try_into()?,
+        )));
+        Ok(ScVal::Vec(Some(ScVec(
+            vec![signature; EMULATED_SIGNATURE_COUNT].try_into()?,
+        ))))
+    })
+}
+
 #[cfg(any(test, feature = "recording_mode"))]
 impl RecordedAuthPayload {
     fn into_auth_entry_with_emulated_signature(
@@ -640,16 +683,9 @@ impl RecordedAuthPayload {
         budget: &Budget,
         use_address_v2: bool,
     ) -> Result<SorobanAuthorizationEntry, HostError> {
-        const EMULATED_SIGNATURE_SIZE: usize = 512;
-
         match (self.address, self.nonce) {
             (Some(address), Some(nonce)) => {
-                let signature = budget.with_observable_shadow_mode(|| {
-                    Vec::<u8>::charge_bulk_init_cpy(EMULATED_SIGNATURE_SIZE as u64, budget)?;
-                    Ok(ScVal::Bytes(
-                        vec![0_u8; EMULATED_SIGNATURE_SIZE].try_into()?,
-                    ))
-                })?;
+                let signature = emulated_signature(budget)?;
                 let address_credentials = SorobanAddressCredentials {
                     address,
                     nonce,
