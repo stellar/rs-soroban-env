@@ -898,6 +898,58 @@ fn map_fp_to_g1() -> Result<(), HostError> {
     Ok(())
 }
 
+// The exceptional inputs of the BLS12-381 G1 11-isogeny, i.e. every `fp` whose
+// image under the SWU map is a root of the denominator of either rational
+// function of the isogeny. RFC 9380, Section 6.6.3 requires those to map to the
+// identity point; `ark_ec`'s isogeny map instead returns `(0, 0)`, which is not
+// on the curve, and `bls12_381_map_fp_to_g1` used to serialize it back to the
+// contract as 96 zero bytes with the infinity flag clear -- a value the host's
+// own `bls12_381_g1_is_on_curve` reports as `false`.
+//
+// Note that the on-curve assertion inside `SWUMap::map_to_curve` is about the
+// isogenous curve, not about G1, so it does not cover these inputs. A sweep of
+// 20000 further field elements found no other exceptional input.
+//
+// There is no G2 counterpart: the denominator of the G2 3-isogeny
+// (`ark_bls12_381::curves::g2_swu_iso`) has a single repeated root in Fq2, and
+// none of the four field elements that the SWU map could send there satisfy its
+// branch condition, so `map_fp2_to_g2` has no exceptional input to test.
+const G1_ISOGENY_KERNEL_PREIMAGES: [&str; 16] = [
+    "0a2605e5991fcf3e63728a7a1468d79bacaa5f23f3816aadcd38efdd330c6d4f5bbf450f92156e0e23e16e3252bcd042",
+    "1377c0192d99508a317127abf17c64205c7aad448380027efb47ae73ea231dbd6ecd3f2841b63d309c35bb8fd13e48f0",
+    "0a3bf00221e169b850c5268c3d1edd576732060760bc0c00ed0311dee8588b18130822d3027f8d142802d784ea194fca",
+    "0854a3cb180882d5b1efc1c3cc5b3fb33b27cb739f1389986ca46e1c5cb5010d8a06fd781c63074868f316d95b8f8405",
+    "0ec1d2551f80abe70136a7f42e52133ebddf9b619a88147ae422a98e57581f2b0961dc019c74599f12a1b5513649a2e8",
+    "146850b3bdc2495ed73bb803dfaa951a88abff0acb5c7aeac52b48f3c808e87ce3885b98ce916e17caef21a6cbc6b598",
+    "10683009c00edc5676a3d43b8b5ae8a68e75a32954f6a502e6acc1c11ed49bcaa7c843871e887ce9839920c2ff0f732f",
+    "0a92437e90bc473049ab549b4c4a145feb4fb5cd39f7ee85c11fa62a8f5317220b398be420ca5d8364d460f6ee1efd29",
+    "0fdb0c04a060175be7a91d3c2ee2d53bb7ccec610003a81199f7e2c3c3a488d4c2ecbaef1f3e91f1961d91cdad42da69",
+    "068951d10be6961019aa800a51cf48b707fc9e40700510406be9242d0c8dd866afdec0d66f9dc2cf1dc944702ec161bb",
+    "0fc521e8179e7ce1fa56812a062ccf7ffd45457d92c906be7a2dc0c20e586b0c0ba3dd2baed472eb91fc287b15e65ae1",
+    "11ac6e1f217763c4992be5f276f06d24294f801154718926fa8c648499fbf51694a5028694f0f8b7510be926a47026a6",
+    "0b3f3f9519ff3ab349e4ffc214f99998a697b02358fcfe44830e29129f58d6f9154a23fd14dfa660a75d4aaec9b607c3",
+    "0598c1367bbd9d3b73dfefb263a117bcdbcb4c7a282897d4a20589ad2ea80da73b23a465e2c291e7ef0fde593438f513",
+    "0998e1e079710a43d477d37ab7f0c430d601a85b9e8e6dbc808410dfd7dc5a5976e3bc7792cb83163665df3d00f0377c",
+    "0f6ece6ba8c39f6a0170531af7019877792795b7b98d2439a6112c76675ddf021372741a9089a27c552a9f0911e0ad82",
+];
+
+#[test]
+fn map_fp_to_g1_isogeny_exceptional_inputs() -> Result<(), HostError> {
+    let host = observe_host!(Host::test_host());
+    host.enable_debug()?;
+    for preimage in G1_ISOGENY_KERNEL_PREIMAGES {
+        let fp = host.bytes_new_from_slice(&parse_hex(preimage))?;
+        assert!(
+            HostError::result_matches_err(
+                host.bls12_381_map_fp_to_g1(fp),
+                (ScErrorType::Crypto, ScErrorCode::InvalidInput)
+            ),
+            "map_fp_to_g1 returned a point for the exceptional input {preimage}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn hash_to_g1() -> Result<(), HostError> {
     let host = observe_host!(Host::test_host());
