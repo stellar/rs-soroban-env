@@ -3130,6 +3130,14 @@ impl VmCallerEnv for Host {
     ) -> Result<BytesObject, HostError> {
         let fp = self.fp_deserialize_from_bytesobj(fp)?;
         let g1 = self.map_to_curve(fp, ContractCostType::Bls12381MapFpToG1)?;
+        // The caller picks `fp`, so it can pick an exceptional input of the
+        // isogeny map; `hash_to_g1` cannot be steered to one (RFC 9380, Section
+        // 10.1) and so does not need this check.
+        self.check_mapped_point_is_on_curve(
+            &g1,
+            &ContractCostType::Bls12381G1CheckPointOnCurve,
+            "map_fp_to_g1",
+        )?;
         self.g1_affine_serialize_uncompressed(&g1)
     }
 
@@ -3207,6 +3215,14 @@ impl VmCallerEnv for Host {
     ) -> Result<BytesObject, HostError> {
         let fp2 = self.fp2_deserialize_from_bytesobj(fp2)?;
         let g2 = self.map_to_curve(fp2, ContractCostType::Bls12381MapFp2ToG2)?;
+        // Same as in `map_fp_to_g1`. The G2 isogeny has no exceptional input
+        // reachable through the SWU map today, but that is a property of the
+        // curve constants rather than of this function.
+        self.check_mapped_point_is_on_curve(
+            &g2,
+            &ContractCostType::Bls12381G2CheckPointOnCurve,
+            "map_fp2_to_g2",
+        )?;
         self.g2_affine_serialize_uncompressed(&g2)
     }
 

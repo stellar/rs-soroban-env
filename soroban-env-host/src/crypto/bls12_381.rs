@@ -169,6 +169,38 @@ impl Host {
         Ok(pt.is_on_curve())
     }
 
+    /// Rejects a point produced by `map_to_curve` or `hash_to_curve` that is
+    /// not on the curve, with the same error and the same metered check that an
+    /// off-curve point supplied by the contract gets in `affine_deserialize`.
+    ///
+    /// This is not vacuous: the isogeny map that both functions run after the
+    /// SWU map has exceptional inputs, namely the ones whose image under the
+    /// SWU map is a root of the denominator of either of the isogeny's two
+    /// rational functions. RFC 9380, Section 6.6.3 requires those to map to the
+    /// identity point, but `ark_ec::hashing::curve_maps::wb::IsogenyMap::apply`
+    /// inverts both denominators with `batch_inversion`, which leaves a zero
+    /// denominator as zero rather than reporting it, and then builds the result
+    /// with `Affine::new_unchecked`. The result is `(0, 0)`, which is neither
+    /// the identity point nor a point on the curve. Note that the
+    /// `is_on_curve` assertion inside `SWUMap::map_to_curve` is about the
+    /// *isogenous* curve, so it does not cover this.
+    pub(crate) fn check_mapped_point_is_on_curve<P: SWCurveConfig>(
+        &self,
+        pt: &Affine<P>,
+        ty: &ContractCostType,
+        tag: &str,
+    ) -> Result<(), HostError> {
+        if !self.check_point_is_on_curve(pt, ty)? {
+            return Err(self.err(
+                ScErrorType::Crypto,
+                ScErrorCode::InvalidInput,
+                format!("bls12-381 {}: mapped point not on curve", tag).as_str(),
+                &[],
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn check_point_is_in_subgroup<P: SWCurveConfig>(
         &self,
         pt: &Affine<P>,
